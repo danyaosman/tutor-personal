@@ -206,8 +206,8 @@ def build_questions(course, language):
                 "max_score": 100,
                 "criteria": [
                     {
-                        "label": localized(language, "Course understanding", "فهم محتوى الكورس"),
-                        "max_score": 60,
+                        "name": localized(language, "Course understanding", "فهم محتوى الكورس"),
+                        "max_points": 60,
                         "description": localized(
                             language,
                             "Accurately identifies the central learning focus.",
@@ -215,8 +215,8 @@ def build_questions(course, language):
                         ),
                     },
                     {
-                        "label": localized(language, "Review approach", "طريقة المراجعة"),
-                        "max_score": 40,
+                        "name": localized(language, "Review approach", "طريقة المراجعة"),
+                        "max_points": 40,
                         "description": localized(
                             language,
                             "Suggests a useful method connected to the course source.",
@@ -236,7 +236,27 @@ def create_quiz(student, course, language, number, completed, timestamp):
         f"{course_title} - Practice Quiz {number}",
         f"{course_title} - اختبار تدريبي {number}",
     )
-    if Quiz.objects.filter(student=student, course=course, title=title).exists():
+    existing_quiz = Quiz.objects.filter(
+        student=student,
+        course=course,
+        title=title,
+    ).first()
+    if existing_quiz:
+        for rubric in QuizQuestionRubric.objects.filter(question__quiz=existing_quiz):
+            normalized_criteria = []
+            changed = False
+            for criterion in rubric.criteria or []:
+                normalized = dict(criterion)
+                if "name" not in normalized and "label" in normalized:
+                    normalized["name"] = normalized.pop("label")
+                    changed = True
+                if "max_points" not in normalized and "max_score" in normalized:
+                    normalized["max_points"] = normalized.pop("max_score")
+                    changed = True
+                normalized_criteria.append(normalized)
+            if changed:
+                rubric.criteria = normalized_criteria
+                rubric.save(update_fields=["criteria", "updated_at"])
         return 0, 0
 
     quiz = Quiz.objects.create(

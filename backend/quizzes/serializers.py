@@ -16,6 +16,16 @@ class QuizRubricCriterionSerializer(serializers.Serializer):
     description = serializers.CharField()
     max_points = serializers.IntegerField(min_value=0)
 
+    def to_representation(self, instance):
+        criterion = dict(instance or {})
+        criterion.setdefault("name", criterion.get("label", "Criterion"))
+        criterion.setdefault("description", "")
+        criterion.setdefault(
+            "max_points",
+            criterion.get("max_score", 0),
+        )
+        return super().to_representation(criterion)
+
 
 class QuizQuestionRubricSerializer(serializers.ModelSerializer):
     criteria = QuizRubricCriterionSerializer(many=True)

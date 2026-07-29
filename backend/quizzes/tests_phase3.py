@@ -216,6 +216,41 @@ class QuizPhase3APITests(APITestCase):
             TeacherGradingCalibration.objects.filter(pk=calibration.pk).exists()
         )
 
+    def test_attempt_detail_accepts_legacy_rubric_criterion_keys(self):
+        quiz, question = self.create_free_text_quiz()
+        rubric = question.rubric
+        rubric.criteria = [
+            {
+                "label": "Understanding",
+                "description": "Explains the central idea.",
+                "max_score": 100,
+            }
+        ]
+        rubric.save(update_fields=["criteria"])
+        attempt = QuizAttempt.objects.create(
+            student=self.student,
+            quiz=quiz,
+            score=85,
+        )
+        QuizAnswer.objects.create(
+            attempt=attempt,
+            question=question,
+            written_answer="A grounded explanation.",
+            ai_score=85,
+            grading_status="ai_graded",
+            is_correct=True,
+        )
+        self.client.force_authenticate(user=self.teacher)
+
+        response = self.client.get(
+            reverse("quiz-attempt-detail", kwargs={"attempt_pk": attempt.id})
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        criterion = response.data["answers"][0]["question"]["rubric"]["criteria"][0]
+        self.assertEqual(criterion["name"], "Understanding")
+        self.assertEqual(criterion["max_points"], 100)
+
     def test_teacher_cannot_review_non_latest_attempt(self):
         quiz, question = self.create_free_text_quiz()
         first_submit = self.submit_attempt(
