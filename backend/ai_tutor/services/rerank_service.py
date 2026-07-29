@@ -1,5 +1,7 @@
 import re
 
+from .arabic_normalization import normalize_for_retrieval
+
 
 class ReRankService:
     """
@@ -34,8 +36,12 @@ class ReRankService:
     @staticmethod
     def tokenize(text):
         return {
-            token.lower()
-            for token in re.findall(r"\w+", text, flags=re.UNICODE)
+            token
+            for token in re.findall(
+                r"\w+",
+                normalize_for_retrieval(text),
+                flags=re.UNICODE,
+            )
             if len(token) > 2
         }
 
@@ -60,9 +66,10 @@ class ReRankService:
         question,
         chunk,
     ):
-        question = question.lower()
+        question = normalize_for_retrieval(question)
+        content = normalize_for_retrieval(chunk.content)
 
-        if question in chunk.content.lower():
+        if question and question in content:
             return 1
 
         return 0
@@ -86,7 +93,7 @@ class ReRankService:
         intent,
         chunk,
     ):
-        text = chunk.content.lower()
+        text = normalize_for_retrieval(chunk.content)
 
         if intent == "definition":
             # Definitions are usually near the beginning.

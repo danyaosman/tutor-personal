@@ -116,11 +116,29 @@ class ContextBuilder:
                 else "Unknown page"
             )
 
+            metadata = [
+                f"Source type: {chunk.resource.get_source_type_display()}",
+                f"Curriculum: {chunk.resource.curriculum_country}",
+            ]
+            if chunk.resource.education_track:
+                metadata.append(
+                    f"Education track: {chunk.resource.get_education_track_display()}"
+                )
+            if chunk.resource.academic_year:
+                metadata.append(f"Academic year: {chunk.resource.academic_year}")
+            if chunk.resource.edition:
+                metadata.append(f"Edition: {chunk.resource.edition}")
+            if chunk.resource.unit_title:
+                metadata.append(f"Unit: {chunk.resource.unit_title}")
+            if chunk.resource.chapter_title:
+                metadata.append(f"Chapter: {chunk.resource.chapter_title}")
+
             sections.append(
                 f"""
 Source {index}
 Resource: {chunk.resource.file_name}
 {page}
+{chr(10).join(metadata)}
 
 {chunk.content.strip()}
 """.strip()

@@ -15,7 +15,7 @@ import { clearSession } from "@/lib/api";
 type NavItem = { to: string; label: string; icon: typeof BookOpen; exact?: boolean };
 
 const nav: NavItem[] = [
-  { to: "/learner/courses", label: "My Courses", icon: BookOpen },
+  { to: "/learner/courses", label: "Subjects", icon: BookOpen },
   { to: "/learner/progress", label: "Progress", icon: BarChart3 },
   { to: "/learner/quizzes", label: "Quizzes", icon: HelpCircle },
   { to: "/learner/flashcards", label: "Flashcards", icon: Layers },

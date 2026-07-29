@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+from pathlib import Path
 
 
 class PDFExtractionError(Exception):
@@ -36,3 +37,38 @@ def extract_pdf_pages(file_path):
         raise PDFExtractionError("No readable text was found in this PDF.")
 
     return pages
+
+
+def extract_text_pages(file_path, chars_per_section=200_000):
+    pages = []
+    try:
+        with open(file_path, "r", encoding="utf-8-sig", errors="replace") as text_file:
+            section_number = 1
+            while True:
+                content = text_file.read(chars_per_section)
+                if not content:
+                    break
+                normalized = normalize_text(content)
+                if normalized:
+                    pages.append(
+                        PDFPageText(
+                            page_number=section_number,
+                            content=normalized,
+                        )
+                    )
+                    section_number += 1
+    except Exception as exc:
+        raise PDFExtractionError("Could not extract text from this TXT file.") from exc
+
+    if not pages:
+        raise PDFExtractionError("No readable text was found in this TXT file.")
+    return pages
+
+
+def extract_resource_pages(file_path):
+    extension = Path(file_path).suffix.lower()
+    if extension == ".pdf":
+        return extract_pdf_pages(file_path)
+    if extension == ".txt":
+        return extract_text_pages(file_path)
+    raise PDFExtractionError("Only PDF and TXT files are supported.")

@@ -2,6 +2,7 @@ from django.shortcuts import get_object_or_404
 from rest_framework import permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from edu.throttles import MutationScopedRateThrottle
 
 from accounts.permissions import IsStudent
 from ai_tutor.models import ChatMessage, ChatSession
@@ -12,7 +13,8 @@ from ai_tutor.serializers import (
     CourseChatResponseSerializer,
 )
 from ai_tutor.services.chat_service import answer_course_question
-from courses.models import ClassroomEnrollment, Course
+from courses.access import student_can_access_course
+from courses.models import Course
 
 
 def build_chat_title(question):
@@ -24,6 +26,8 @@ def build_chat_title(question):
 
 class CourseChatView(APIView):
     permission_classes = [permissions.IsAuthenticated, IsStudent]
+    throttle_classes = [MutationScopedRateThrottle]
+    throttle_scope = "ai_chat"
 
     def post(self, request, course_pk):
         course = get_object_or_404(Course, pk=course_pk, status="active")
@@ -31,12 +35,9 @@ class CourseChatView(APIView):
         request_serializer = CourseChatRequestSerializer(data=request.data)
         request_serializer.is_valid(raise_exception=True)
 
-        if not ClassroomEnrollment.objects.filter(
-            student=request.user,
-            classroom__course=course,
-        ).exists():
+        if not student_can_access_course(request.user, course):
             return Response(
-                {"detail": "Enroll in this course before asking the AI tutor."},
+                {"detail": "Enroll in this subject before asking the AI tutor."},
                 status=status.HTTP_403_FORBIDDEN,
             )
 
@@ -57,7 +58,11 @@ class CourseChatView(APIView):
                 title=build_chat_title(question),
             )
 
-        answer, sources = answer_course_question(course, question)
+        answer, sources = answer_course_question(
+            course,
+            question,
+            language=request_serializer.validated_data["language"],
+        )
 
         ChatMessage.objects.create(
             session=session,
@@ -88,12 +93,9 @@ class StudentCourseChatSessionListView(APIView):
     def get(self, request, course_pk):
         course = get_object_or_404(Course, pk=course_pk, status="active")
 
-        if not ClassroomEnrollment.objects.filter(
-            student=request.user,
-            classroom__course=course,
-        ).exists():
+        if not student_can_access_course(request.user, course):
             return Response(
-                {"detail": "Enroll in this course before viewing chat history."},
+                {"detail": "Enroll in this subject before viewing chat history."},
                 status=status.HTTP_403_FORBIDDEN,
             )
 

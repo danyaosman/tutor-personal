@@ -1,5 +1,8 @@
 from rest_framework import serializers
 from django.contrib.auth import get_user_model
+from django.contrib.auth import password_validation
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.db import transaction
 from .models import StudentProfile, TeacherProfile
 
 User = get_user_model()
@@ -35,11 +38,29 @@ class RegisterSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         grade_level = attrs.get("grade_level", "").strip()
-        if attrs.get("role") == User.STUDENT and grade_level and grade_level not in VALID_GRADE_LEVELS:
-            raise serializers.ValidationError(
-                {"grade_level": "Grade level must be a number from 1 to 12."}
-            )
+        if attrs.get("role") == User.STUDENT:
+            if not grade_level:
+                raise serializers.ValidationError(
+                    {"grade_level": "Grade level is required for student accounts."}
+                )
+            if grade_level not in VALID_GRADE_LEVELS:
+                raise serializers.ValidationError(
+                    {"grade_level": "Grade level must be a number from 1 to 12."}
+                )
         attrs["grade_level"] = grade_level
+        candidate_user = User(
+            username=attrs.get("username", ""),
+            email=attrs.get("email", ""),
+            first_name=attrs.get("first_name", ""),
+            last_name=attrs.get("last_name", ""),
+        )
+        try:
+            password_validation.validate_password(
+                attrs.get("password", ""),
+                user=candidate_user,
+            )
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError({"password": list(exc.messages)}) from exc
         return attrs
 
     def create(self, validated_data):
@@ -139,6 +160,7 @@ class ProfileSerializer(serializers.Serializer):
 
         return data
 
+    @transaction.atomic
     def update(self, user, validated_data):
         for field in ["email", "first_name", "last_name", "gender", "phone"]:
             if field in validated_data:
@@ -151,8 +173,15 @@ class ProfileSerializer(serializers.Serializer):
                 defaults={"grade_level": "Not specified"},
             )
             if "grade_level" in validated_data:
-                profile.grade_level = validated_data["grade_level"] or "Not specified"
+                profile.grade_level = validated_data["grade_level"]
                 profile.save(update_fields=["grade_level", "updated_at"])
+                # Enrollment is grade-scoped. Changing grade removes inaccessible
+                # enrollments so every learner endpoint applies the same rule.
+                from courses.models import SubjectEnrollment
+
+                SubjectEnrollment.objects.filter(student=user).exclude(
+                    subject__grade_level=int(profile.grade_level)
+                ).delete()
 
         if user.role == User.TEACHER:
             profile, _ = TeacherProfile.objects.get_or_create(user=user)
@@ -170,6 +199,8 @@ class ProfileSerializer(serializers.Serializer):
         if getattr(self.instance, "role", None) == User.TEACHER:
             return value
         normalized_value = value.strip()
-        if normalized_value and normalized_value not in VALID_GRADE_LEVELS:
+        if not normalized_value:
+            raise serializers.ValidationError("Grade level is required.")
+        if normalized_value not in VALID_GRADE_LEVELS:
             raise serializers.ValidationError("Grade level must be a number from 1 to 12.")
         return normalized_value

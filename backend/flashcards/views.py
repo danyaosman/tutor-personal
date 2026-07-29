@@ -3,9 +3,11 @@ from django.shortcuts import get_object_or_404
 from rest_framework import permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from edu.throttles import MutationScopedRateThrottle
 
 from accounts.permissions import IsStudent
-from courses.models import ClassroomEnrollment, Course
+from courses.access import get_student_grade_level, student_can_access_course
+from courses.models import Course
 from .models import FlashcardSet
 from .serializers import (
     FlashcardGenerateSerializer,
@@ -17,22 +19,23 @@ from .services import generate_flashcard_set_for_course
 
 def get_enrolled_course(user, course_pk):
     course = get_object_or_404(Course, pk=course_pk, status="active")
-    if not ClassroomEnrollment.objects.filter(
-        student=user,
-        classroom__course=course,
-    ).exists():
+    if not student_can_access_course(user, course):
         return None
     return course
 
 
 def learner_flashcard_set_queryset(user):
-    return (
-        FlashcardSet.objects.filter(
-            student=user,
-            course__status="active",
-            course__classrooms__enrollments__student=user,
-        )
-        .select_related("course")
+        grade_level = get_student_grade_level(user)
+        if grade_level is None:
+            return FlashcardSet.objects.none()
+        return (
+            FlashcardSet.objects.filter(
+                student=user,
+                course__status="active",
+                course__subject__enrollments__student=user,
+                course__subject__grade_level=grade_level,
+            )
+            .select_related("course")
         .prefetch_related("cards")
         .annotate(card_count=Count("cards", distinct=True))
         .distinct()
@@ -47,12 +50,15 @@ class LearnerFlashcardSetListView(APIView):
         serializer = FlashcardSetListSerializer(
             learner_flashcard_set_queryset(request.user),
             many=True,
+            context={"request": request},
         )
         return Response(serializer.data, status=status.HTTP_200_OK)
 
 
 class GenerateFlashcardSetView(APIView):
     permission_classes = [permissions.IsAuthenticated, IsStudent]
+    throttle_classes = [MutationScopedRateThrottle]
+    throttle_scope = "ai_generation"
 
     def post(self, request, course_pk):
         course = get_enrolled_course(request.user, course_pk)
@@ -70,6 +76,7 @@ class GenerateFlashcardSetView(APIView):
                 request.user,
                 course,
                 count=request_serializer.validated_data["card_count"],
+                language=request_serializer.validated_data["language"],
             )
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
@@ -81,7 +88,10 @@ class GenerateFlashcardSetView(APIView):
             .annotate(card_count=Count("cards", distinct=True))
             .get()
         )
-        serializer = FlashcardSetDetailSerializer(card_set)
+        serializer = FlashcardSetDetailSerializer(
+            card_set,
+            context={"request": request},
+        )
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
 
@@ -93,5 +103,16 @@ class LearnerFlashcardSetDetailView(APIView):
             learner_flashcard_set_queryset(request.user),
             pk=set_pk,
         )
-        serializer = FlashcardSetDetailSerializer(card_set)
+        serializer = FlashcardSetDetailSerializer(
+            card_set,
+            context={"request": request},
+        )
         return Response(serializer.data, status=status.HTTP_200_OK)
+
+    def delete(self, request, set_pk):
+        card_set = get_object_or_404(
+            learner_flashcard_set_queryset(request.user),
+            pk=set_pk,
+        )
+        card_set.delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)

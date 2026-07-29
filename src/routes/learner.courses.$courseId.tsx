@@ -19,6 +19,7 @@ import {
   type CourseChatResponse,
   type CourseChatSource,
 } from "@/lib/api";
+import { useEduLang } from "@/lib/edumindUi";
 import {
   ArrowDown,
   ArrowLeft,
@@ -61,6 +62,7 @@ function LearnerCourseNotebook() {
   const { courseId: courseIdParam } = Route.useParams();
   const courseId = Number(courseIdParam);
   const queryClient = useQueryClient();
+  const { lang } = useEduLang();
 
   const [question, setQuestion] = useState("");
   const [messages, setMessages] = useState<ChatBubble[]>([]);
@@ -80,7 +82,7 @@ function LearnerCourseNotebook() {
   const [showJumpToEnd, setShowJumpToEnd] = useState(false);
 
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
-  const streamTimerRef = useRef<ReturnType<typeof window.setInterval> | null>(null);
+  const streamTimerRef = useRef<number | null>(null);
   const chatScrollFrameRef = useRef<number | null>(null);
   const shouldStickToBottomRef = useRef(true);
 
@@ -109,7 +111,7 @@ function LearnerCourseNotebook() {
 
   const chatMutation = useMutation({
     mutationFn: (message: string) =>
-      chatWithCourse(courseId, message, activeSessionId ?? undefined),
+      chatWithCourse(courseId, message, activeSessionId ?? undefined, lang),
 
     onSuccess: (response) => {
       setActiveSessionId(response.session_id);
@@ -130,18 +132,25 @@ function LearnerCourseNotebook() {
   });
 
   const generateQuizMutation = useMutation({
-    mutationFn: () =>
-      generateCourseQuiz(courseId, { question_count: 5, difficulty_level: "medium" }),
+    mutationFn: () => generateCourseQuiz(courseId, lang),
     onSuccess: async (quiz) => {
-      setStudyToolMessage(`Created "${quiz.title}" with ${quiz.questions.length} questions.`);
+      setStudyToolMessage(
+        lang === "ar"
+          ? `تم إنشاء "${quiz.title}" ويتضمن ${quiz.questions.length} أسئلة.`
+          : `Created "${quiz.title}" with ${quiz.questions.length} questions.`,
+      );
       await queryClient.invalidateQueries({ queryKey: ["learner-quizzes"] });
     },
   });
 
   const generateFlashcardsMutation = useMutation({
-    mutationFn: () => generateCourseFlashcards(courseId, 10),
+    mutationFn: () => generateCourseFlashcards(courseId, 10, lang),
     onSuccess: async (cardSet) => {
-      setStudyToolMessage(`Created "${cardSet.title}" with ${cardSet.cards.length} cards.`);
+      setStudyToolMessage(
+        lang === "ar"
+          ? `تم إنشاء "${cardSet.title}" ويتضمن ${cardSet.cards.length} بطاقات.`
+          : `Created "${cardSet.title}" with ${cardSet.cards.length} cards.`,
+      );
       await queryClient.invalidateQueries({ queryKey: ["learner-flashcard-sets"] });
     },
   });

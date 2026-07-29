@@ -24,7 +24,7 @@ export function LearnerLayout({
   const pathname = useRouterState({ select: (state) => state.location.pathname });
   const dashboardPath = user?.role === "student" ? "/learner/courses" : "/login";
   const navItems = [
-    { to: "/learner/courses", label: "Courses" },
+    { to: "/learner/courses", label: "Subjects" },
     { to: "/learner/quizzes", label: "Quizzes" },
     { to: "/learner/flashcards", label: "Flashcards" },
     { to: "/learner/progress", label: "Progress" },

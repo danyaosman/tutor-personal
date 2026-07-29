@@ -4,6 +4,7 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 
 from .models import StudentProfile, TeacherProfile
+from courses.models import Subject, SubjectEnrollment
 
 User = get_user_model()
 
@@ -62,6 +63,21 @@ class AuthenticationAPITests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("grade_level", response.data)
 
+    def test_student_registration_requires_grade(self):
+        response = self.client.post(
+            reverse("register"),
+            {
+                "username": "student-without-grade",
+                "email": "no-grade@example.com",
+                "password": self.password,
+                "role": User.STUDENT,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("grade_level", response.data)
+
     def test_teacher_registration_creates_profile(self):
         response = self.client.post(
             reverse("register"),
@@ -99,6 +115,21 @@ class AuthenticationAPITests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("role", response.data)
 
+    def test_registration_applies_django_password_validators(self):
+        response = self.client.post(
+            reverse("register"),
+            {
+                "username": "weak-password-user",
+                "email": "weak@example.com",
+                "password": "passwordpassword",
+                "role": User.TEACHER,
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("password", response.data)
+
     def test_login_returns_access_and_refresh_tokens(self):
         response = self.client.post(
             reverse("login"),
@@ -131,6 +162,14 @@ class AuthenticationAPITests(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertIn("access", response.data)
+        self.assertIn("refresh", response.data)
+
+        reused_response = self.client.post(
+            reverse("token_refresh"),
+            {"refresh": login_response.data["refresh"]},
+            format="json",
+        )
+        self.assertEqual(reused_response.status_code, status.HTTP_401_UNAUTHORIZED)
 
     def test_me_returns_authenticated_user(self):
         self.client.force_authenticate(user=self.user)
@@ -181,6 +220,35 @@ class AuthenticationAPITests(APITestCase):
 
         self.assertEqual(invalid_update_response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertIn("grade_level", invalid_update_response.data)
+
+    def test_grade_change_removes_incompatible_subject_enrollments(self):
+        teacher = User.objects.create_user(
+            username="grade-teacher",
+            password=self.password,
+            role=User.TEACHER,
+        )
+        grade_ten_subject = Subject.objects.create(
+            teacher=teacher,
+            name="Science",
+            description="Grade ten science",
+            grade_level=10,
+        )
+        SubjectEnrollment.objects.create(student=self.user, subject=grade_ten_subject)
+        self.client.force_authenticate(user=self.user)
+
+        response = self.client.patch(
+            reverse("profile"),
+            {"grade_level": "11"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertFalse(
+            SubjectEnrollment.objects.filter(
+                student=self.user,
+                subject=grade_ten_subject,
+            ).exists()
+        )
 
     def test_teacher_profile_returns_and_updates_teacher_fields(self):
         teacher = User.objects.create_user(

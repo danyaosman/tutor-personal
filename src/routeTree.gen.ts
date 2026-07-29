@@ -18,6 +18,7 @@ import { Route as IndexRouteImport } from './routes/index'
 import { Route as LearnerIndexRouteImport } from './routes/learner.index'
 import { Route as TutorWeaknessAnalysisRouteImport } from './routes/tutor.weakness-analysis'
 import { Route as TutorSyllabusRouteImport } from './routes/tutor.syllabus'
+import { Route as TutorSubjectsRouteImport } from './routes/tutor.subjects'
 import { Route as TutorSettingsRouteImport } from './routes/tutor.settings'
 import { Route as TutorResourcesRouteImport } from './routes/tutor.resources'
 import { Route as TutorRequestsRouteImport } from './routes/tutor.requests'
@@ -37,8 +38,10 @@ import { Route as LearnerProgressRouteImport } from './routes/learner.progress'
 import { Route as LearnerFlashcardsRouteImport } from './routes/learner.flashcards'
 import { Route as LearnerCoursesRouteImport } from './routes/learner.courses'
 import { Route as LearnerAssignmentsRouteImport } from './routes/learner.assignments'
+import { Route as TutorSubjectsSubjectIdRouteImport } from './routes/tutor.subjects.$subjectId'
 import { Route as TutorCoursesCourseIdRouteImport } from './routes/tutor.courses.$courseId'
 import { Route as LearnerCoursesCourseIdRouteImport } from './routes/learner.courses.$courseId'
+import { Route as TutorCoursesSubjectsSubjectIdRouteImport } from './routes/tutor.courses.subjects.$subjectId'
 
 const TutorRoute = TutorRouteImport.update({
   id: '/tutor',
@@ -83,6 +86,11 @@ const TutorWeaknessAnalysisRoute = TutorWeaknessAnalysisRouteImport.update({
 const TutorSyllabusRoute = TutorSyllabusRouteImport.update({
   id: '/syllabus',
   path: '/syllabus',
+  getParentRoute: () => TutorRoute,
+} as any)
+const TutorSubjectsRoute = TutorSubjectsRouteImport.update({
+  id: '/subjects',
+  path: '/subjects',
   getParentRoute: () => TutorRoute,
 } as any)
 const TutorSettingsRoute = TutorSettingsRouteImport.update({
@@ -180,6 +188,11 @@ const LearnerAssignmentsRoute = LearnerAssignmentsRouteImport.update({
   path: '/assignments',
   getParentRoute: () => LearnerRoute,
 } as any)
+const TutorSubjectsSubjectIdRoute = TutorSubjectsSubjectIdRouteImport.update({
+  id: '/$subjectId',
+  path: '/$subjectId',
+  getParentRoute: () => TutorSubjectsRoute,
+} as any)
 const TutorCoursesCourseIdRoute = TutorCoursesCourseIdRouteImport.update({
   id: '/$courseId',
   path: '/$courseId',
@@ -190,6 +203,12 @@ const LearnerCoursesCourseIdRoute = LearnerCoursesCourseIdRouteImport.update({
   path: '/$courseId',
   getParentRoute: () => LearnerCoursesRoute,
 } as any)
+const TutorCoursesSubjectsSubjectIdRoute =
+  TutorCoursesSubjectsSubjectIdRouteImport.update({
+    id: '/subjects/$subjectId',
+    path: '/subjects/$subjectId',
+    getParentRoute: () => TutorCoursesRoute,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -217,11 +236,14 @@ export interface FileRoutesByFullPath {
   '/tutor/requests': typeof TutorRequestsRoute
   '/tutor/resources': typeof TutorResourcesRoute
   '/tutor/settings': typeof TutorSettingsRoute
+  '/tutor/subjects': typeof TutorSubjectsRouteWithChildren
   '/tutor/syllabus': typeof TutorSyllabusRoute
   '/tutor/weakness-analysis': typeof TutorWeaknessAnalysisRoute
   '/learner/': typeof LearnerIndexRoute
   '/learner/courses/$courseId': typeof LearnerCoursesCourseIdRoute
   '/tutor/courses/$courseId': typeof TutorCoursesCourseIdRoute
+  '/tutor/subjects/$subjectId': typeof TutorSubjectsSubjectIdRoute
+  '/tutor/courses/subjects/$subjectId': typeof TutorCoursesSubjectsSubjectIdRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -248,11 +270,14 @@ export interface FileRoutesByTo {
   '/tutor/requests': typeof TutorRequestsRoute
   '/tutor/resources': typeof TutorResourcesRoute
   '/tutor/settings': typeof TutorSettingsRoute
+  '/tutor/subjects': typeof TutorSubjectsRouteWithChildren
   '/tutor/syllabus': typeof TutorSyllabusRoute
   '/tutor/weakness-analysis': typeof TutorWeaknessAnalysisRoute
   '/learner': typeof LearnerIndexRoute
   '/learner/courses/$courseId': typeof LearnerCoursesCourseIdRoute
   '/tutor/courses/$courseId': typeof TutorCoursesCourseIdRoute
+  '/tutor/subjects/$subjectId': typeof TutorSubjectsSubjectIdRoute
+  '/tutor/courses/subjects/$subjectId': typeof TutorCoursesSubjectsSubjectIdRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -281,11 +306,14 @@ export interface FileRoutesById {
   '/tutor/requests': typeof TutorRequestsRoute
   '/tutor/resources': typeof TutorResourcesRoute
   '/tutor/settings': typeof TutorSettingsRoute
+  '/tutor/subjects': typeof TutorSubjectsRouteWithChildren
   '/tutor/syllabus': typeof TutorSyllabusRoute
   '/tutor/weakness-analysis': typeof TutorWeaknessAnalysisRoute
   '/learner/': typeof LearnerIndexRoute
   '/learner/courses/$courseId': typeof LearnerCoursesCourseIdRoute
   '/tutor/courses/$courseId': typeof TutorCoursesCourseIdRoute
+  '/tutor/subjects/$subjectId': typeof TutorSubjectsSubjectIdRoute
+  '/tutor/courses/subjects/$subjectId': typeof TutorCoursesSubjectsSubjectIdRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -315,11 +343,14 @@ export interface FileRouteTypes {
     | '/tutor/requests'
     | '/tutor/resources'
     | '/tutor/settings'
+    | '/tutor/subjects'
     | '/tutor/syllabus'
     | '/tutor/weakness-analysis'
     | '/learner/'
     | '/learner/courses/$courseId'
     | '/tutor/courses/$courseId'
+    | '/tutor/subjects/$subjectId'
+    | '/tutor/courses/subjects/$subjectId'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -346,11 +377,14 @@ export interface FileRouteTypes {
     | '/tutor/requests'
     | '/tutor/resources'
     | '/tutor/settings'
+    | '/tutor/subjects'
     | '/tutor/syllabus'
     | '/tutor/weakness-analysis'
     | '/learner'
     | '/learner/courses/$courseId'
     | '/tutor/courses/$courseId'
+    | '/tutor/subjects/$subjectId'
+    | '/tutor/courses/subjects/$subjectId'
   id:
     | '__root__'
     | '/'
@@ -378,11 +412,14 @@ export interface FileRouteTypes {
     | '/tutor/requests'
     | '/tutor/resources'
     | '/tutor/settings'
+    | '/tutor/subjects'
     | '/tutor/syllabus'
     | '/tutor/weakness-analysis'
     | '/learner/'
     | '/learner/courses/$courseId'
     | '/tutor/courses/$courseId'
+    | '/tutor/subjects/$subjectId'
+    | '/tutor/courses/subjects/$subjectId'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -457,6 +494,13 @@ declare module '@tanstack/react-router' {
       path: '/syllabus'
       fullPath: '/tutor/syllabus'
       preLoaderRoute: typeof TutorSyllabusRouteImport
+      parentRoute: typeof TutorRoute
+    }
+    '/tutor/subjects': {
+      id: '/tutor/subjects'
+      path: '/subjects'
+      fullPath: '/tutor/subjects'
+      preLoaderRoute: typeof TutorSubjectsRouteImport
       parentRoute: typeof TutorRoute
     }
     '/tutor/settings': {
@@ -592,6 +636,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LearnerAssignmentsRouteImport
       parentRoute: typeof LearnerRoute
     }
+    '/tutor/subjects/$subjectId': {
+      id: '/tutor/subjects/$subjectId'
+      path: '/$subjectId'
+      fullPath: '/tutor/subjects/$subjectId'
+      preLoaderRoute: typeof TutorSubjectsSubjectIdRouteImport
+      parentRoute: typeof TutorSubjectsRoute
+    }
     '/tutor/courses/$courseId': {
       id: '/tutor/courses/$courseId'
       path: '/$courseId'
@@ -605,6 +656,13 @@ declare module '@tanstack/react-router' {
       fullPath: '/learner/courses/$courseId'
       preLoaderRoute: typeof LearnerCoursesCourseIdRouteImport
       parentRoute: typeof LearnerCoursesRoute
+    }
+    '/tutor/courses/subjects/$subjectId': {
+      id: '/tutor/courses/subjects/$subjectId'
+      path: '/subjects/$subjectId'
+      fullPath: '/tutor/courses/subjects/$subjectId'
+      preLoaderRoute: typeof TutorCoursesSubjectsSubjectIdRouteImport
+      parentRoute: typeof TutorCoursesRoute
     }
   }
 }
@@ -654,14 +712,28 @@ const LearnerRouteWithChildren =
 
 interface TutorCoursesRouteChildren {
   TutorCoursesCourseIdRoute: typeof TutorCoursesCourseIdRoute
+  TutorCoursesSubjectsSubjectIdRoute: typeof TutorCoursesSubjectsSubjectIdRoute
 }
 
 const TutorCoursesRouteChildren: TutorCoursesRouteChildren = {
   TutorCoursesCourseIdRoute: TutorCoursesCourseIdRoute,
+  TutorCoursesSubjectsSubjectIdRoute: TutorCoursesSubjectsSubjectIdRoute,
 }
 
 const TutorCoursesRouteWithChildren = TutorCoursesRoute._addFileChildren(
   TutorCoursesRouteChildren,
+)
+
+interface TutorSubjectsRouteChildren {
+  TutorSubjectsSubjectIdRoute: typeof TutorSubjectsSubjectIdRoute
+}
+
+const TutorSubjectsRouteChildren: TutorSubjectsRouteChildren = {
+  TutorSubjectsSubjectIdRoute: TutorSubjectsSubjectIdRoute,
+}
+
+const TutorSubjectsRouteWithChildren = TutorSubjectsRoute._addFileChildren(
+  TutorSubjectsRouteChildren,
 )
 
 interface TutorRouteChildren {
@@ -674,6 +746,7 @@ interface TutorRouteChildren {
   TutorRequestsRoute: typeof TutorRequestsRoute
   TutorResourcesRoute: typeof TutorResourcesRoute
   TutorSettingsRoute: typeof TutorSettingsRoute
+  TutorSubjectsRoute: typeof TutorSubjectsRouteWithChildren
   TutorSyllabusRoute: typeof TutorSyllabusRoute
   TutorWeaknessAnalysisRoute: typeof TutorWeaknessAnalysisRoute
 }
@@ -688,6 +761,7 @@ const TutorRouteChildren: TutorRouteChildren = {
   TutorRequestsRoute: TutorRequestsRoute,
   TutorResourcesRoute: TutorResourcesRoute,
   TutorSettingsRoute: TutorSettingsRoute,
+  TutorSubjectsRoute: TutorSubjectsRouteWithChildren,
   TutorSyllabusRoute: TutorSyllabusRoute,
   TutorWeaknessAnalysisRoute: TutorWeaknessAnalysisRoute,
 }

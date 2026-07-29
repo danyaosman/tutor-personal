@@ -1,3 +1,4 @@
+from django.conf import settings
 from pgvector.django import CosineDistance
 
 from ai_tutor.models import ResourceChunk
@@ -47,7 +48,27 @@ class RetrievalService:
             intent=intent,
         )
 
-        return ranked[:limit]
+        relevant = [
+            chunk
+            for chunk in ranked
+            if cls.is_relevant(question, chunk)
+        ]
+
+        return relevant[:limit]
+
+    @staticmethod
+    def is_relevant(question, chunk):
+        """Reject weak semantic matches while retaining strong lexical matches."""
+
+        distance = float(getattr(chunk, "distance", 2.0))
+        if distance <= settings.RAG_MAX_COSINE_DISTANCE:
+            return True
+
+        return (
+            ReRankService.keyword_score(question, chunk)
+            >= settings.RAG_MIN_KEYWORD_OVERLAP
+            or ReRankService.phrase_score(question, chunk) > 0
+        )
 
     @classmethod
     def retrieve_candidates(

@@ -4,8 +4,9 @@ from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
 
+from accounts.models import StudentProfile
 from ai_tutor.models import ResourceChunk
-from courses.models import Classroom, ClassroomEnrollment, Course, CourseResource
+from courses.models import Course, CourseResource, Subject, SubjectEnrollment
 from .models import Quiz, QuizAnswer, QuizAttempt, QuizQuestion
 
 User = get_user_model()
@@ -29,12 +30,19 @@ class QuizAPITests(APITestCase):
             password="StrongPassword123!",
             role=User.STUDENT,
         )
+        StudentProfile.objects.create(user=self.student, grade_level="10")
+        StudentProfile.objects.create(user=self.other_student, grade_level="10")
+        self.subject = Subject.objects.create(
+            teacher=self.teacher,
+            name="Computer Science",
+            description="Computer science subject",
+            grade_level=10,
+        )
         self.course = Course.objects.create(
             teacher=self.teacher,
             title="Python Basics",
             description="Learn Python.",
-            subject="Computer Science",
-            grade_level="10",
+            subject=self.subject,
             status="active",
         )
         self.resource = CourseResource.objects.create(
@@ -48,20 +56,29 @@ class QuizAPITests(APITestCase):
             resource=self.resource,
             chunk_index=0,
             page_number=1,
-            content="Python variables store values for later use in programs. Functions group reusable instructions.",
+            content=(
+                "Python variables store values for later use in programs. "
+                "Functions group reusable instructions. "
+                "Lists keep ordered collections of values."
+            ),
         )
         ResourceChunk.objects.create(
             resource=self.resource,
             chunk_index=1,
             page_number=2,
-            content="Loops repeat instructions while conditions control program flow.",
+            content=(
+                "Loops repeat instructions. "
+                "Conditions control program flow. "
+                "Dictionaries connect keys to values."
+            ),
         )
-        self.classroom = Classroom.objects.create(course=self.course, name="Default Class")
-        ClassroomEnrollment.objects.create(student=self.student, classroom=self.classroom)
+        SubjectEnrollment.objects.create(student=self.student, subject=self.subject)
 
     def create_attempt(self, student=None, course=None):
+        quiz_student = student or self.student
         quiz = Quiz.objects.create(
             course=course or self.course,
+            student=quiz_student,
             title="Python Practice",
             difficulty_level="medium",
         )
@@ -97,10 +114,15 @@ class QuizAPITests(APITestCase):
             format="json",
         )
 
-        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
-        self.assertEqual(len(response.data["questions"]), 3)
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        self.assertEqual(len(response.data["questions"]), 5)
+        question_types = [
+            question["question_type"] for question in response.data["questions"]
+        ]
+        self.assertEqual(question_types.count("multiple_choice"), 4)
+        self.assertEqual(question_types.count("free_text"), 1)
         self.assertEqual(Quiz.objects.count(), 1)
-        self.assertEqual(QuizQuestion.objects.count(), 3)
+        self.assertEqual(QuizQuestion.objects.count(), 5)
 
     def test_student_cannot_generate_quiz_before_enrollment(self):
         self.client.force_authenticate(user=self.other_student)
@@ -130,6 +152,7 @@ class QuizAPITests(APITestCase):
     def test_student_lists_and_views_enrolled_course_quizzes(self):
         quiz = Quiz.objects.create(
             course=self.course,
+            student=self.student,
             title="Python Practice",
             difficulty_level="medium",
         )
@@ -160,6 +183,7 @@ class QuizAPITests(APITestCase):
     def test_student_quiz_list_includes_only_latest_attempt_pointer(self):
         quiz = Quiz.objects.create(
             course=self.course,
+            student=self.student,
             title="Python Practice",
             difficulty_level="medium",
         )
@@ -178,6 +202,7 @@ class QuizAPITests(APITestCase):
     def test_student_submits_quiz_attempt_and_receives_results(self):
         quiz = Quiz.objects.create(
             course=self.course,
+            student=self.student,
             title="Python Practice",
             difficulty_level="medium",
         )
@@ -206,6 +231,88 @@ class QuizAPITests(APITestCase):
         self.assertEqual(QuizAttempt.objects.count(), 1)
         self.assertEqual(QuizAnswer.objects.count(), 1)
         self.assertTrue(response.data["answers"][0]["is_correct"])
+
+    def test_student_submits_arabic_multiple_choice_options(self):
+        quiz = Quiz.objects.create(
+            course=self.course,
+            student=self.student,
+            title="اختبار بايثون",
+            difficulty_level="medium",
+        )
+        question = QuizQuestion.objects.create(
+            quiz=quiz,
+            question_text="أي خيار يخزن قيمة؟",
+            options=[
+                {"key": "ا", "text": "المتغير"},
+                {"key": "ب", "text": "التعليق"},
+                {"key": "ج", "text": "المسافة"},
+                {"key": "د", "text": "الخطأ"},
+            ],
+            correct_option="ا",
+            explanation="المتغيرات تخزن القيم.",
+        )
+        self.client.force_authenticate(user=self.student)
+
+        response = self.client.post(
+            reverse("submit-quiz-attempt", kwargs={"quiz_pk": quiz.id}),
+            {
+                "language": "ar",
+                "answers": [{"question_id": question.id, "selected_option": "ا"}],
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.data)
+        self.assertEqual(response.data["score"], 100)
+        self.assertEqual(response.data["answers"][0]["selected_option"], "ا")
+        self.assertTrue(response.data["answers"][0]["is_correct"])
+
+    def test_quiz_submission_requires_exactly_one_answer_per_question(self):
+        quiz = Quiz.objects.create(
+            course=self.course,
+            student=self.student,
+            title="Complete Submission Practice",
+            difficulty_level="medium",
+        )
+        first_question = QuizQuestion.objects.create(
+            quiz=quiz,
+            question_text="Which option stores a value?",
+            options=[
+                {"key": "A", "text": "Variable"},
+                {"key": "B", "text": "Comment"},
+                {"key": "C", "text": "Whitespace"},
+                {"key": "D", "text": "Error"},
+            ],
+            correct_option="A",
+            explanation="Variables store values.",
+        )
+        QuizQuestion.objects.create(
+            quiz=quiz,
+            question_text="Which construct repeats instructions?",
+            options=[
+                {"key": "A", "text": "String"},
+                {"key": "B", "text": "Loop"},
+                {"key": "C", "text": "Dictionary"},
+                {"key": "D", "text": "Comment"},
+            ],
+            correct_option="B",
+            explanation="Loops repeat instructions.",
+        )
+        self.client.force_authenticate(user=self.student)
+
+        response = self.client.post(
+            reverse("submit-quiz-attempt", kwargs={"quiz_pk": quiz.id}),
+            {
+                "answers": [
+                    {"question_id": first_question.id, "selected_option": "A"},
+                ]
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("answers", response.data)
+        self.assertFalse(QuizAttempt.objects.filter(quiz=quiz).exists())
 
     def test_tutor_cannot_use_learner_quiz_generation(self):
         self.client.force_authenticate(user=self.teacher)
@@ -265,8 +372,12 @@ class QuizAPITests(APITestCase):
             teacher=other_teacher,
             title="Hidden Course",
             description="Hidden.",
-            subject="Math",
-            grade_level="10",
+            subject=Subject.objects.create(
+                teacher=other_teacher,
+                name="Math",
+                description="Math subject",
+                grade_level=10,
+            ),
             status="active",
         )
         attempt = self.create_attempt(course=other_course)

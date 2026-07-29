@@ -5,3 +5,6 @@ __pycache__/
 .env
 /staticfiles/
 /media/
+/backups/
+.curriculum-worker.pid
+/generated_credentials/

@@ -10,7 +10,7 @@ function TutorOverviewRedirect() {
   const navigate = useNavigate();
 
   useEffect(() => {
-    void navigate({ to: "/tutor/courses", replace: true });
+    void navigate({ to: "/tutor/subjects", replace: true });
   }, [navigate]);
 
   return <div className="min-h-screen bg-background" />;

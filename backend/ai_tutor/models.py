@@ -1,7 +1,7 @@
 from django.db import models
 from courses.models import CourseResource,Course
 from accounts.models import User
-from pgvector.django import VectorField
+from pgvector.django import HnswIndex, VectorField
 
 
 class ResourceChunk(models.Model):
@@ -26,6 +26,17 @@ class ResourceChunk(models.Model):
         null=True,
         blank=True,
     )
+
+    class Meta:
+        indexes = [
+            HnswIndex(
+                name="resource_chunk_hnsw",
+                fields=["embedding"],
+                m=16,
+                ef_construction=64,
+                opclasses=["vector_cosine_ops"],
+            )
+        ]
 
 class ChatSession(models.Model):
 

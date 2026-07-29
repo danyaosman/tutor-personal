@@ -1,5 +1,6 @@
 import shutil
 import tempfile
+import os
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
@@ -10,13 +11,24 @@ from rest_framework import status
 from rest_framework.test import APITestCase
 
 from analytics.models import TeachingStyleExample
+from accounts.models import StudentProfile
 from ai_tutor.models import ChatMessage, ChatSession
 from ai_tutor.models import ResourceChunk
-from ai_tutor.services.pdf_service import PDFPageText
+from ai_tutor.services.pdf_service import PDFExtractionError, PDFPageText
+from ai_tutor.tasks import process_resource_job
 from flashcards.models import Flashcard, FlashcardSet
 from quizzes.models import Quiz, QuizAnswer, QuizAttempt, QuizQuestion
 
-from .models import Classroom, ClassroomEnrollment, Course, CourseResource, Syllabus
+from .models import (
+    Classroom,
+    ClassroomEnrollment,
+    Course,
+    CourseResource,
+    ResourceProcessingJob,
+    Subject,
+    SubjectEnrollment,
+    Syllabus,
+)
 
 User = get_user_model()
 
@@ -43,20 +55,29 @@ class CourseAPITests(APITestCase):
             password="StrongPassword123!",
             role=User.STUDENT,
         )
+        StudentProfile.objects.create(user=self.student, grade_level="9")
+        self.subject = Subject.objects.create(
+            teacher=self.teacher,
+            name="Computer Science",
+            grade_level=10,
+        )
+        self.other_subject = Subject.objects.create(
+            teacher=self.other_teacher,
+            name="Mathematics",
+            grade_level=9,
+        )
         self.course = Course.objects.create(
             teacher=self.teacher,
             title="Intro to Python",
             description="Learn Python fundamentals.",
-            subject="Computer Science",
-            grade_level="10",
+            subject=self.subject,
             status="draft",
         )
         self.other_course = Course.objects.create(
             teacher=self.other_teacher,
             title="Algebra",
             description="Learn algebra fundamentals.",
-            subject="Mathematics",
-            grade_level="9",
+            subject=self.other_subject,
             status="active",
         )
 
@@ -68,16 +89,41 @@ class CourseAPITests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual([course["id"] for course in response.data], [self.course.id])
 
+    def test_teacher_can_reuse_subject_name_for_another_grade(self):
+        second_grade_subject = Subject.objects.create(
+            teacher=self.teacher,
+            name=self.subject.name,
+            description="Same subject name for a different grade.",
+            grade_level=11,
+        )
+
+        self.assertNotEqual(second_grade_subject.id, self.subject.id)
+
+    def test_deleting_subject_cascades_courses_and_stored_resource_files(self):
+        resource = CourseResource.objects.create(
+            course=self.course,
+            file_name="cascade.txt",
+            file=SimpleUploadedFile("cascade.txt", b"Course material"),
+            file_size=15,
+            processing_status="completed",
+        )
+        stored_path = resource.file.path
+        self.assertTrue(os.path.exists(stored_path))
+
+        self.subject.delete()
+
+        self.assertFalse(Course.objects.filter(pk=self.course.id).exists())
+        self.assertFalse(CourseResource.objects.filter(pk=resource.id).exists())
+        self.assertFalse(os.path.exists(stored_path))
+
     def test_tutor_creates_course_owned_by_them(self):
         self.client.force_authenticate(user=self.teacher)
 
         response = self.client.post(
-            reverse("course-list-create"),
+            reverse("subject-course-list-create", kwargs={"subject_pk": self.subject.id}),
             {
                 "title": "Data Structures",
                 "description": "Core data structures and algorithms.",
-                "subject": "Computer Science",
-                "grade_level": "11",
                 "status": "Draft",
             },
             format="json",
@@ -92,13 +138,11 @@ class CourseAPITests(APITestCase):
         self.client.force_authenticate(user=self.teacher)
 
         response = self.client.post(
-            reverse("course-list-create"),
+            reverse("subject-list-create"),
             {
-                "title": "Data Structures",
+                "name": "Data Structures",
                 "description": "Core data structures and algorithms.",
-                "subject": "Computer Science",
-                "grade_level": "13",
-                "status": "draft",
+                "grade_level": 13,
             },
             format="json",
         )
@@ -166,15 +210,14 @@ class CourseAPITests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_201_CREATED)
         self.assertTrue(response.data["is_enrolled"])
         self.assertTrue(
-            ClassroomEnrollment.objects.filter(
+            SubjectEnrollment.objects.filter(
                 student=self.student,
-                classroom__course=self.other_course,
+                subject=self.other_subject,
             ).exists()
         )
 
     def test_student_unenrolls_from_course(self):
-        classroom = Classroom.objects.create(course=self.other_course, name="Default Class")
-        ClassroomEnrollment.objects.create(student=self.student, classroom=classroom)
+        SubjectEnrollment.objects.create(student=self.student, subject=self.other_subject)
         self.client.force_authenticate(user=self.student)
 
         response = self.client.delete(
@@ -183,9 +226,9 @@ class CourseAPITests(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
         self.assertFalse(
-            ClassroomEnrollment.objects.filter(
+            SubjectEnrollment.objects.filter(
                 student=self.student,
-                classroom__course=self.other_course,
+                subject=self.other_subject,
             ).exists()
         )
 
@@ -235,7 +278,7 @@ class CourseAPITests(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_401_UNAUTHORIZED)
 
-    def test_tutor_uploads_and_lists_pdf_resource(self):
+    def test_tutor_queues_resource_before_it_enters_completed_resource_list(self):
         self.client.force_authenticate(user=self.teacher)
         url = reverse(
             "course-resource-list-create",
@@ -255,13 +298,25 @@ class CourseAPITests(APITestCase):
         )
         list_response = self.client.get(url)
 
-        self.assertEqual(upload_response.status_code, status.HTTP_201_CREATED)
+        self.assertEqual(upload_response.status_code, status.HTTP_202_ACCEPTED)
         self.assertEqual(upload_response.data["file_name"], "python-notes.pdf")
+        self.assertEqual(upload_response.data["status"], "queued")
         self.assertEqual(list_response.status_code, status.HTTP_200_OK)
-        self.assertEqual(len(list_response.data), 1)
+        self.assertEqual(len(list_response.data), 0)
+        self.assertTrue(
+            ResourceProcessingJob.objects.filter(
+                id=upload_response.data["id"],
+                resource__file_name="python-notes.pdf",
+            ).exists()
+        )
 
+    @patch("ai_tutor.services.chunk_service.EmbeddingService.embed_chunks")
     @patch("ai_tutor.services.chunk_service.extract_pdf_pages")
-    def test_resource_upload_extracts_pdf_text_into_chunks(self, extract_pdf_pages):
+    def test_resource_upload_extracts_pdf_text_into_chunks(
+        self,
+        extract_pdf_pages,
+        embed_chunks,
+    ):
         extract_pdf_pages.return_value = [
             PDFPageText(
                 page_number=1,
@@ -272,6 +327,7 @@ class CourseAPITests(APITestCase):
                 content="Functions group reusable instructions.",
             ),
         ]
+        embed_chunks.side_effect = lambda texts: [[0.0] * 1024 for _ in texts]
         self.client.force_authenticate(user=self.teacher)
 
         response = self.client.post(
@@ -289,9 +345,13 @@ class CourseAPITests(APITestCase):
             format="multipart",
         )
 
-        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
-        self.assertEqual(response.data["processing_status"], "completed")
-        resource = CourseResource.objects.get(id=response.data["id"])
+        self.assertEqual(response.status_code, status.HTTP_202_ACCEPTED)
+        process_resource_job(response.data["id"])
+        job = ResourceProcessingJob.objects.get(id=response.data["id"])
+        resource = job.resource
+        resource.refresh_from_db()
+        self.assertEqual(job.status, "completed")
+        self.assertEqual(resource.processing_status, "completed")
         self.assertEqual(resource.chunks.count(), 2)
         self.assertEqual(
             list(resource.chunks.order_by("chunk_index").values_list("page_number", flat=True)),
@@ -299,11 +359,13 @@ class CourseAPITests(APITestCase):
         )
 
     @patch("ai_tutor.services.chunk_service.extract_pdf_pages")
-    def test_resource_upload_marks_processing_failed_when_pdf_text_extraction_fails(
+    def test_failed_queued_upload_is_reported_and_excluded_from_resources(
         self,
         extract_pdf_pages,
     ):
-        extract_pdf_pages.side_effect = ValueError("Unreadable PDF")
+        extract_pdf_pages.side_effect = PDFExtractionError(
+            "No readable text was found in this PDF."
+        )
         self.client.force_authenticate(user=self.teacher)
 
         response = self.client.post(
@@ -321,9 +383,135 @@ class CourseAPITests(APITestCase):
             format="multipart",
         )
 
-        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
-        self.assertEqual(response.data["processing_status"], "failed")
+        self.assertEqual(response.status_code, status.HTTP_202_ACCEPTED)
+        process_resource_job(response.data["id"])
+        job = ResourceProcessingJob.objects.get(id=response.data["id"])
+        resource_list = self.client.get(
+            reverse(
+                "course-resource-list-create",
+                kwargs={"course_pk": self.course.id},
+            )
+        )
+        job_list = self.client.get(
+            reverse(
+                "course-resource-job-list",
+                kwargs={"course_pk": self.course.id},
+            )
+        )
+        self.assertEqual(job.status, "failed")
+        self.assertIn("couldn't find readable text", job.error_message)
+        self.assertEqual(resource_list.data, [])
+        self.assertEqual(job_list.data[0]["file_name"], "scanned-notes.pdf")
         self.assertEqual(ResourceChunk.objects.count(), 0)
+
+    @patch("courses.views.dispatch_resource_job")
+    def test_teacher_retries_failed_resource_job(self, dispatch_resource_job):
+        uploaded_file = SimpleUploadedFile(
+            "retry.txt",
+            b"Retry this valid text resource.",
+            content_type="text/plain",
+        )
+        resource = CourseResource.objects.create(
+            course=self.course,
+            file_name=uploaded_file.name,
+            file=uploaded_file,
+            file_size=uploaded_file.size,
+            processing_status="failed",
+        )
+        job = ResourceProcessingJob.objects.create(
+            resource=resource,
+            course=self.course,
+            teacher=self.teacher,
+            file_name=resource.file_name,
+            status="failed",
+            error_message="Temporary failure.",
+        )
+        self.client.force_authenticate(user=self.teacher)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            response = self.client.post(
+                reverse(
+                    "course-resource-job-retry",
+                    kwargs={"course_pk": self.course.id, "job_pk": job.id},
+                ),
+                {},
+                format="json",
+            )
+
+        self.assertEqual(response.status_code, status.HTTP_202_ACCEPTED)
+        job.refresh_from_db()
+        resource.refresh_from_db()
+        self.assertEqual(job.status, "queued")
+        self.assertEqual(resource.processing_status, "uploaded")
+        dispatch_resource_job.assert_called_once_with(job.id)
+
+    def test_teacher_removes_failed_resource_job_and_stored_file(self):
+        uploaded_file = SimpleUploadedFile(
+            "failed.txt",
+            b"Failed upload",
+            content_type="text/plain",
+        )
+        resource = CourseResource.objects.create(
+            course=self.course,
+            file_name=uploaded_file.name,
+            file=uploaded_file,
+            file_size=uploaded_file.size,
+            processing_status="failed",
+        )
+        stored_path = resource.file.path
+        job = ResourceProcessingJob.objects.create(
+            resource=resource,
+            course=self.course,
+            teacher=self.teacher,
+            file_name=resource.file_name,
+            status="failed",
+        )
+        self.client.force_authenticate(user=self.teacher)
+
+        response = self.client.delete(
+            reverse(
+                "course-resource-job-detail",
+                kwargs={"course_pk": self.course.id, "job_pk": job.id},
+            )
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertFalse(ResourceProcessingJob.objects.filter(pk=job.id).exists())
+        self.assertFalse(CourseResource.objects.filter(pk=resource.id).exists())
+        self.assertFalse(os.path.exists(stored_path))
+
+    def test_teacher_cannot_remove_an_active_resource_job(self):
+        uploaded_file = SimpleUploadedFile(
+            "queued.txt",
+            b"Queued upload",
+            content_type="text/plain",
+        )
+        resource = CourseResource.objects.create(
+            course=self.course,
+            file_name=uploaded_file.name,
+            file=uploaded_file,
+            file_size=uploaded_file.size,
+            processing_status="uploaded",
+        )
+        job = ResourceProcessingJob.objects.create(
+            resource=resource,
+            course=self.course,
+            teacher=self.teacher,
+            file_name=resource.file_name,
+            status="queued",
+        )
+        self.client.force_authenticate(user=self.teacher)
+
+        response = self.client.delete(
+            reverse(
+                "course-resource-job-detail",
+                kwargs={"course_pk": self.course.id, "job_pk": job.id},
+            )
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assertTrue(ResourceProcessingJob.objects.filter(pk=job.id).exists())
+        self.assertTrue(CourseResource.objects.filter(pk=resource.id).exists())
 
     def test_tutor_updates_resource_metadata(self):
         self.client.force_authenticate(user=self.teacher)
@@ -339,7 +527,16 @@ class CourseAPITests(APITestCase):
                 "course-resource-detail",
                 kwargs={"course_pk": self.course.id, "pk": resource.id},
             ),
-            {"file_name": "Renamed Python Notes.pdf", "is_style_example": True},
+            {
+                "file_name": "Renamed Python Notes.pdf",
+                "is_style_example": True,
+                "source_type": "official_textbook",
+                "education_track": "scientific",
+                "academic_year": "2025-2026",
+                "edition": "Second edition",
+                "unit_title": "Genetics",
+                "chapter_title": "DNA",
+            },
             format="json",
         )
 
@@ -347,6 +544,13 @@ class CourseAPITests(APITestCase):
         resource.refresh_from_db()
         self.assertEqual(resource.file_name, "Renamed Python Notes.pdf")
         self.assertTrue(resource.is_style_example)
+        self.assertEqual(resource.source_type, "official_textbook")
+        self.assertEqual(resource.education_track, "scientific")
+        self.assertEqual(resource.academic_year, "2025-2026")
+        self.assertEqual(resource.edition, "Second edition")
+        self.assertEqual(resource.unit_title, "Genetics")
+        self.assertEqual(resource.chapter_title, "DNA")
+        self.assertEqual(resource.curriculum_country, "SY")
 
     def test_tutor_deletes_resource(self):
         self.client.force_authenticate(user=self.teacher)
@@ -415,7 +619,7 @@ class CourseAPITests(APITestCase):
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
-    def test_tutor_retrieves_edits_and_generates_owned_course_syllabus(self):
+    def test_tutor_retrieves_edits_and_generates_owned_subject_syllabus(self):
         CourseResource.objects.create(
             course=self.course,
             file_name="python-notes.pdf",
@@ -425,10 +629,10 @@ class CourseAPITests(APITestCase):
         )
         self.client.force_authenticate(user=self.teacher)
 
-        detail_url = reverse("course-syllabus", kwargs={"course_pk": self.course.id})
+        detail_url = reverse("subject-syllabus", kwargs={"subject_pk": self.subject.id})
         generate_url = reverse(
-            "course-syllabus-generate",
-            kwargs={"course_pk": self.course.id},
+            "subject-syllabus-generate",
+            kwargs={"subject_pk": self.subject.id},
         )
 
         empty_response = self.client.get(detail_url)
@@ -446,17 +650,20 @@ class CourseAPITests(APITestCase):
         self.assertEqual(empty_response.status_code, status.HTTP_200_OK)
         self.assertEqual(empty_response.data["content"], "")
         self.assertEqual(generate_response.status_code, status.HTTP_200_OK)
-        self.assertIn("Intro to Python Syllabus", generate_response.data["content"])
+        self.assertIn("Computer Science", generate_response.data["content"])
         self.assertIn("python-notes.pdf", generate_response.data["content"])
         self.assertEqual(edit_response.status_code, status.HTTP_200_OK)
         self.assertEqual(edit_response.data["content"], "Custom Python syllabus")
-        self.assertEqual(Syllabus.objects.get(course=self.course).edited_content, "Custom Python syllabus")
+        self.assertEqual(
+            Syllabus.objects.get(subject=self.subject).edited_content,
+            "Custom Python syllabus",
+        )
 
     def test_tutor_cannot_manage_another_tutors_syllabus(self):
         self.client.force_authenticate(user=self.teacher)
 
         response = self.client.get(
-            reverse("course-syllabus", kwargs={"course_pk": self.other_course.id})
+            reverse("subject-syllabus", kwargs={"subject_pk": self.other_subject.id})
         )
 
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
@@ -465,7 +672,7 @@ class CourseAPITests(APITestCase):
         self.client.force_authenticate(user=self.student)
 
         response = self.client.get(
-            reverse("course-syllabus", kwargs={"course_pk": self.course.id})
+            reverse("subject-syllabus", kwargs={"subject_pk": self.subject.id})
         )
 
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
@@ -542,9 +749,9 @@ class CourseAPITests(APITestCase):
             ),
             {
                 "file": SimpleUploadedFile(
-                    "notes.txt",
-                    b"Not a PDF",
-                    content_type="text/plain",
+                    "notes.docx",
+                    b"Not a supported resource",
+                    content_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                 )
             },
             format="multipart",
@@ -574,8 +781,9 @@ class CourseAPITests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
 
     def test_tutor_lists_students_enrolled_in_owned_course(self):
-        classroom = Classroom.objects.create(course=self.course, name="Default Class")
-        ClassroomEnrollment.objects.create(student=self.student, classroom=classroom)
+        self.student.student_profile.grade_level = "10"
+        self.student.student_profile.save(update_fields=["grade_level"])
+        SubjectEnrollment.objects.create(student=self.student, subject=self.subject)
         self.client.force_authenticate(user=self.teacher)
 
         response = self.client.get(
@@ -607,10 +815,12 @@ class CourseAPITests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
 
     def test_tutor_views_enrolled_student_progress(self):
-        classroom = Classroom.objects.create(course=self.course, name="Default Class")
-        ClassroomEnrollment.objects.create(student=self.student, classroom=classroom)
+        self.student.student_profile.grade_level = "10"
+        self.student.student_profile.save(update_fields=["grade_level"])
+        SubjectEnrollment.objects.create(student=self.student, subject=self.subject)
         quiz = Quiz.objects.create(
             course=self.course,
+            student=self.student,
             title="Python Practice Quiz",
             difficulty_level="medium",
         )
@@ -662,28 +872,12 @@ class CourseAPITests(APITestCase):
             teacher=self.teacher,
             title="Advanced Python",
             description="Go deeper with Python.",
-            subject="Computer Science",
-            grade_level="11",
+            subject=self.subject,
             status="active",
-        )
-        second_classroom = Classroom.objects.create(
-            course=second_course,
-            name="Advanced Section",
-        )
-        ClassroomEnrollment.objects.create(
-            student=self.student,
-            classroom=second_classroom,
-        )
-        other_teacher_classroom = Classroom.objects.create(
-            course=self.other_course,
-            name="Other Teacher Section",
-        )
-        ClassroomEnrollment.objects.create(
-            student=self.student,
-            classroom=other_teacher_classroom,
         )
         second_quiz = Quiz.objects.create(
             course=second_course,
+            student=self.student,
             title="Advanced Quiz",
             difficulty_level="medium",
         )
@@ -717,6 +911,20 @@ class CourseAPITests(APITestCase):
         self.assertEqual(response.data["learning_activity"]["chat_session_count"], 1)
         self.assertEqual(response.data["learning_activity"]["chat_message_count"], 1)
         self.assertEqual(response.data["learning_activity"]["completed_resource_count"], 1)
+        self.assertEqual(len(response.data["quiz_activity"]), 1)
+        self.assertEqual(response.data["quiz_activity"][0]["title"], "Python Practice Quiz")
+        self.assertEqual(response.data["quiz_activity"][0]["question_count"], 2)
+        self.assertEqual(
+            response.data["quiz_activity"][0]["latest_attempt"]["id"],
+            attempt.id,
+        )
+        self.assertEqual(len(response.data["flashcard_activity"]), 1)
+        self.assertEqual(response.data["flashcard_activity"][0]["title"], "Python Cards")
+        self.assertEqual(response.data["flashcard_activity"][0]["card_count"], 1)
+        self.assertEqual(
+            response.data["flashcard_activity"][0]["cards"][0]["front"],
+            "Variable",
+        )
         self.assertEqual(
             response.data["teacher_course_progress"]["summary"]["course_count"],
             2,

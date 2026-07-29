@@ -8,7 +8,20 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { getLearnerAnalyticsOverview, getQuizAttempt, type QuizAttemptResult } from "@/lib/api";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  getLearnerAnalyticsOverview,
+  getQuizAttempt,
+  listEnrolledSubjects,
+  type QuizAttemptResult,
+} from "@/lib/api";
 
 export const Route = createFileRoute("/learner/progress")({
   head: () => ({ meta: [{ title: "Progress - AI Tutor" }] }),
@@ -28,9 +41,17 @@ function formatDateTime(value: string) {
 
 function LearnerProgressPage() {
   const [selectedAttemptId, setSelectedAttemptId] = useState<number | null>(null);
+  const [subjectFilter, setSubjectFilter] = useState("all");
+  const subjectsQuery = useQuery({
+    queryKey: ["enrolled-subjects"],
+    queryFn: listEnrolledSubjects,
+  });
   const progressQuery = useQuery({
-    queryKey: ["analytics", "learner", "overview"],
-    queryFn: getLearnerAnalyticsOverview,
+    queryKey: ["analytics", "learner", "overview", subjectFilter],
+    queryFn: () =>
+      getLearnerAnalyticsOverview(
+        subjectFilter === "all" ? undefined : Number(subjectFilter),
+      ),
   });
   const attemptQuery = useQuery({
     queryKey: ["quiz-attempt", selectedAttemptId],
@@ -45,6 +66,47 @@ function LearnerProgressPage() {
       title="Progress"
       subtitle="Track your course activity, quiz performance, flashcards, and AI tutor usage."
     >
+      <Card className="mb-4 shadow-soft">
+        <CardContent className="flex flex-col gap-4 p-5 md:flex-row md:items-end md:justify-between">
+          <div className="space-y-1.5">
+            <div className="text-sm font-semibold text-muted-foreground">Subject filter</div>
+            <p className="text-sm text-muted-foreground">
+              Choose a subject to show progress only for the courses inside it.
+            </p>
+          </div>
+          <div className="w-full md:w-72">
+            <Label className="sr-only" htmlFor="progress-subject-filter">
+              Subject filter
+            </Label>
+            <Select
+              value={subjectFilter}
+              onValueChange={(value) => {
+                setSubjectFilter(value);
+                setSelectedAttemptId(null);
+              }}
+            >
+              <SelectTrigger id="progress-subject-filter">
+                <SelectValue placeholder="All subjects" />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">All subjects</SelectItem>
+                {subjectsQuery.data?.map((subject) => (
+                  <SelectItem key={subject.id} value={String(subject.id)}>
+                    Grade {subject.grade_level} - {subject.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        </CardContent>
+      </Card>
+
+      {subjectsQuery.error && (
+        <Alert variant="destructive">
+          <AlertDescription>{subjectsQuery.error.message}</AlertDescription>
+        </Alert>
+      )}
+
       {progressQuery.isPending && (
         <Card className="border-dashed p-8 text-center text-sm text-muted-foreground">
           Loading progress...
@@ -104,7 +166,11 @@ function LearnerProgressPage() {
             <CardContent className="space-y-3">
               {data.course_progress.length === 0 && (
                 <div className="rounded-lg border border-dashed p-8 text-center">
-                  <p className="text-sm font-medium">No enrolled courses yet</p>
+                  <p className="text-sm font-medium">
+                    {subjectFilter === "all"
+                      ? "No enrolled courses yet"
+                      : "No active courses are available in this subject."}
+                  </p>
                   <Button asChild className="mt-4 gradient-ai text-white">
                     <Link to="/learner/courses">Browse Courses</Link>
                   </Button>
@@ -266,28 +332,57 @@ function QuizAttemptDialog({
                     <h3 className="text-sm font-semibold">
                       {index + 1}. {answer.question.question_text}
                     </h3>
-                    <Badge variant={answer.is_correct ? "secondary" : "destructive"}>
-                      {answer.is_correct ? "Correct" : "Incorrect"}
-                    </Badge>
+                    {answer.question.question_type === "free_text" ? (
+                      <Badge variant="secondary">
+                        {answer.score !== null ? `${answer.score}%` : "Not graded"}
+                      </Badge>
+                    ) : (
+                      <Badge variant={answer.is_correct ? "secondary" : "destructive"}>
+                        {answer.is_correct ? "Correct" : "Incorrect"}
+                      </Badge>
+                    )}
                   </div>
-                  <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                    <ChoiceBox
-                      label="Selected Choice"
-                      value={
-                        answer.selected_option
-                          ? `${answer.selected_option} - ${selectedChoice?.text ?? ""}`
-                          : "Not answered"
-                      }
-                    />
-                    <ChoiceBox
-                      label="Correct Choice"
-                      value={`${answer.question.correct_option} - ${correctChoice?.text ?? ""}`}
-                    />
-                  </div>
-                  {answer.question.explanation && (
-                    <p className="mt-3 text-sm text-muted-foreground">
-                      {answer.question.explanation}
-                    </p>
+                  {answer.question.question_type === "free_text" ? (
+                    <div className="mt-3 space-y-3">
+                      <ChoiceBox label="Written answer" value={answer.written_answer || "Not answered"} />
+                      <div className="grid gap-3 sm:grid-cols-2">
+                        <ChoiceBox
+                          label="AI score"
+                          value={answer.ai_score !== null ? `${answer.ai_score}%` : "-"}
+                        />
+                        <ChoiceBox
+                          label="Teacher score"
+                          value={answer.teacher_score !== null ? `${answer.teacher_score}%` : "-"}
+                        />
+                      </div>
+                      {answer.teacher_feedback || answer.ai_feedback ? (
+                        <p className="text-sm text-muted-foreground">
+                          {answer.teacher_feedback || answer.ai_feedback}
+                        </p>
+                      ) : null}
+                    </div>
+                  ) : (
+                    <>
+                      <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                        <ChoiceBox
+                          label="Selected Choice"
+                          value={
+                            answer.selected_option
+                              ? `${answer.selected_option} - ${selectedChoice?.text ?? ""}`
+                              : "Not answered"
+                          }
+                        />
+                        <ChoiceBox
+                          label="Correct Choice"
+                          value={`${answer.question.correct_option} - ${correctChoice?.text ?? ""}`}
+                        />
+                      </div>
+                      {answer.question.explanation && (
+                        <p className="mt-3 text-sm text-muted-foreground">
+                          {answer.question.explanation}
+                        </p>
+                      )}
+                    </>
                   )}
                 </div>
               );

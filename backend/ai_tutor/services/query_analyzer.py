@@ -1,5 +1,7 @@
 import re
 
+from .arabic_normalization import normalize_for_retrieval
+
 
 class QueryAnalyzer:
     """
@@ -124,7 +126,7 @@ class QueryAnalyzer:
         - general
         """
 
-        question = question.lower()
+        question = normalize_for_retrieval(question)
 
         words = set(
             re.findall(
@@ -134,22 +136,25 @@ class QueryAnalyzer:
             )
         )
 
-        if words & cls.COMPARE_WORDS:
+        def normalized(words_to_normalize):
+            return {normalize_for_retrieval(word) for word in words_to_normalize}
+
+        if words & normalized(cls.COMPARE_WORDS):
             return "comparison"
 
-        if words & cls.SUMMARY_WORDS:
+        if words & normalized(cls.SUMMARY_WORDS):
             return "summary"
 
-        if words & cls.EXAMPLE_WORDS:
+        if words & normalized(cls.EXAMPLE_WORDS):
             return "example"
 
-        if words & cls.LIST_WORDS:
+        if words & normalized(cls.LIST_WORDS):
             return "list"
 
-        if words & cls.WHY_WORDS:
+        if words & normalized(cls.WHY_WORDS):
             return "reasoning"
 
-        if words & cls.WHAT_WORDS:
+        if words & normalized(cls.WHAT_WORDS):
             return "definition"
 
         return "general"

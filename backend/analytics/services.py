@@ -13,7 +13,7 @@ def enrolled_students_for_course(course):
     return (
         User.objects.filter(
             role=User.STUDENT,
-            classroom_enrollments__classroom__course=course,
+            subject_enrollments__subject=course.subject,
         )
         .order_by("username")
         .distinct()

@@ -1280,3 +1280,51 @@ textarea::placeholder {
     align-items: start;
   }
 }
+html[dir="rtl"] body {
+  text-align: right;
+}
+
+html[dir="rtl"] input,
+html[dir="rtl"] textarea {
+  direction: rtl;
+  text-align: right;
+}
+
+html[dir="rtl"] .text-left {
+  text-align: right;
+}
+
+html[dir="rtl"] [class*="text-left"],
+html[dir="rtl"] [role="dialog"],
+html[dir="rtl"] [role="alertdialog"],
+html[dir="rtl"] [data-radix-popper-content-wrapper] {
+  direction: rtl;
+  text-align: right;
+}
+
+html[dir="rtl"] [role="dialog"] [class~="right-4"][class~="top-4"],
+html[dir="rtl"] [role="alertdialog"] [class~="right-4"][class~="top-4"] {
+  right: auto;
+  left: 1rem;
+}
+
+html[dir="rtl"] [class~="left-3"][class~="top-1/2"] {
+  right: 0.75rem;
+  left: auto;
+}
+
+html[dir="rtl"] [class*="space-x-"] {
+  --tw-space-x-reverse: 1;
+}
+
+html[dir="rtl"] .whitespace-pre-wrap,
+html[dir="rtl"] [data-radix-select-content],
+html[dir="rtl"] [data-radix-dropdown-menu-content] {
+  direction: rtl;
+  text-align: right;
+}
+
+html[dir="rtl"] .lucide-arrow-left,
+html[dir="rtl"] .lucide-arrow-right {
+  transform: rotate(180deg);
+}

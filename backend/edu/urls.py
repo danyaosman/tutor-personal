@@ -2,8 +2,10 @@ from django.contrib import admin
 from django.conf import settings
 from django.conf.urls.static import static
 from django.urls import include, path
+from .views import HealthView
 
 urlpatterns = [
+    path("api/health/", HealthView.as_view(), name="health"),
     path("admin/", admin.site.urls),
 
     # Auth

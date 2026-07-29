@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import {
@@ -18,6 +18,7 @@ import {
   X,
 } from "lucide-react";
 import { TutorLayout } from "@/components/tutor/TutorLayout";
+import { ResourceProcessingJobs } from "@/components/tutor/ResourceProcessingJobs";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   AlertDialog,
@@ -66,8 +67,12 @@ import {
   type Course,
   type CourseProgressStats,
   type CourseResource,
+  type CourseResourceMetadata,
+  type CourseResourceSourceType,
   type CourseStudent,
   type CourseStatus,
+  type EducationTrack,
+  type UpdateCourseResourceInput,
   type WeaknessReport,
 } from "@/lib/api";
 
@@ -99,6 +104,8 @@ export const Route = createFileRoute("/tutor/courses/$courseId")({
 });
 
 type CourseSectionId = "overview" | "resources" | "students";
+type ResourceUploadInput = { file: File; metadata: CourseResourceMetadata };
+type ResourceUpdateInput = { resourceId: number; input: UpdateCourseResourceInput };
 
 const courseSections = [
   { id: "overview", label: "Overview", icon: BookOpen },
@@ -270,21 +277,23 @@ function CourseDetailPage() {
     queryFn: () => listCourseResources(courseId),
   });
   const uploadMutation = useMutation({
-    mutationFn: (file: File) => uploadCourseResource(courseId, file),
+    mutationFn: ({ file, metadata }: ResourceUploadInput) =>
+      uploadCourseResource(courseId, file, metadata),
     onSuccess: async () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["courses"] }),
         queryClient.invalidateQueries({ queryKey: ["courses", courseId, "resources"] }),
+        queryClient.invalidateQueries({ queryKey: ["courses", courseId, "resource-jobs"] }),
       ]);
     },
   });
   const updateResourceMutation = useMutation<
     CourseResource,
     Error,
-    { resourceId: number; file_name: string; is_style_example: boolean }
+    ResourceUpdateInput
   >({
-    mutationFn: ({ resourceId, file_name, is_style_example }) =>
-      updateCourseResource(courseId, resourceId, { file_name, is_style_example }),
+    mutationFn: ({ resourceId, input }) =>
+      updateCourseResource(courseId, resourceId, input),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["courses", courseId, "resources"] });
     },
@@ -309,7 +318,7 @@ function CourseDetailPage() {
     mutationFn: () => deleteCourse(courseId),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["courses"] });
-      await navigate({ to: "/tutor/courses" });
+      await navigate({ to: "/tutor/subjects" });
     },
   });
 
@@ -323,8 +332,8 @@ function CourseDetailPage() {
       subtitle="Manage the course details and the PDFs learners use for AI chat, quizzes, and flashcards."
       actions={
         <Button asChild variant="outline">
-          <Link to="/tutor/courses">
-            <ArrowLeft className="h-4 w-4" /> Back to Courses
+          <Link to="/tutor/subjects">
+            <ArrowLeft className="h-4 w-4" /> Back to Subjects
           </Link>
         </Button>
       }
@@ -376,6 +385,7 @@ function CourseDetailPage() {
 
           {activeSection === "resources" && (
             <ResourcesSection
+              courseId={courseId}
               selectedFile={selectedFile}
               setSelectedFile={setSelectedFile}
               uploadMutation={uploadMutation}
@@ -540,6 +550,7 @@ function StudentsSection({
   const [selectedStudentId, setSelectedStudentId] = useState<number | null>(
     initialStudentId ?? null,
   );
+  const [studentSearch, setStudentSearch] = useState("");
   const [reportDialogOpen, setReportDialogOpen] = useState(false);
   const [activeReport, setActiveReport] = useState<WeaknessReport | null>(null);
   const queryClient = useQueryClient();
@@ -551,9 +562,23 @@ function StudentsSection({
     queryKey: ["courses", courseId, "weakness-reports"],
     queryFn: () => listCourseWeaknessReports(courseId),
   });
+  const filteredStudents = useMemo(() => {
+    const students = studentsQuery.data ?? [];
+    const search = studentSearch.trim().toLowerCase();
+    if (!search) return students;
+
+    return students.filter((student) =>
+      [
+        student.full_name,
+        student.first_name,
+        student.last_name,
+        student.username,
+        student.email,
+      ].some((value) => value.toLowerCase().includes(search)),
+    );
+  }, [studentSearch, studentsQuery.data]);
   const selectedStudent =
-    studentsQuery.data?.find((student) => student.id === selectedStudentId) ??
-    studentsQuery.data?.[0];
+    filteredStudents.find((student) => student.id === selectedStudentId) ?? filteredStudents[0];
   const selectedStudentIdForQuery = selectedStudent?.id ?? 0;
   const progressQuery = useQuery({
     queryKey: ["courses", courseId, "students", selectedStudentIdForQuery, "progress"],
@@ -585,7 +610,7 @@ function StudentsSection({
         <CardHeader>
           <CardTitle>Enrolled Students</CardTitle>
         </CardHeader>
-        <CardContent>
+        <CardContent className="space-y-4">
           {studentsQuery.isPending && (
             <p className="text-sm text-muted-foreground">Loading students...</p>
           )}
@@ -603,8 +628,30 @@ function StudentsSection({
               </p>
             </div>
           )}
+          {studentsQuery.data && studentsQuery.data.length > 0 && (
+            <div className="relative">
+              <Search
+                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground rtl:left-auto rtl:right-3"
+                aria-hidden="true"
+              />
+              <Input
+                value={studentSearch}
+                onChange={(event) => setStudentSearch(event.target.value)}
+                placeholder="Search by name or email"
+                aria-label="Search students by name or email"
+                className="pl-9 rtl:pl-3 rtl:pr-9"
+              />
+            </div>
+          )}
+          {studentsQuery.data && studentsQuery.data.length > 0 && filteredStudents.length === 0 && (
+            <div className="rounded-lg border border-dashed p-6 text-center">
+              <Search className="mx-auto h-7 w-7 text-muted-foreground" />
+              <p className="mt-2 text-sm font-medium">No matching students</p>
+              <p className="text-xs text-muted-foreground">Try another name or email address.</p>
+            </div>
+          )}
           <div className="space-y-2">
-            {studentsQuery.data?.map((student) => {
+            {filteredStudents.map((student) => {
               const active = selectedStudent?.id === student.id;
               return (
                 <button
@@ -712,8 +759,12 @@ function StudentProgressGrid({
   progress: Awaited<ReturnType<typeof getCourseStudentProgress>>;
 }) {
   const [coursesDialogOpen, setCoursesDialogOpen] = useState(false);
+  const [selectedFlashcardSetId, setSelectedFlashcardSetId] = useState<number | null>(null);
   const quiz = progress.quiz_progress;
   const activity = progress.learning_activity;
+  const selectedFlashcardSet = progress.flashcard_activity.find(
+    (flashcardSet) => flashcardSet.id === selectedFlashcardSetId,
+  );
   const stats = [
     { label: "Quizzes", value: String(quiz.quiz_count) },
     { label: "Attempts", value: String(quiz.attempt_count) },
@@ -762,11 +813,129 @@ function StudentProgressGrid({
         </div>
       </div>
 
+      <div className="mt-5 grid gap-4 lg:grid-cols-2">
+        <div className="rounded-lg border p-4">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold">Student Quizzes</h3>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Practice quizzes generated by this student for the current course.
+              </p>
+            </div>
+            <Badge variant="secondary">{progress.quiz_activity.length}</Badge>
+          </div>
+          <div className="mt-4 space-y-3">
+            {progress.quiz_activity.length === 0 && (
+              <p className="rounded-md border border-dashed p-4 text-sm text-muted-foreground">
+                This student has not generated a quiz for this course yet.
+              </p>
+            )}
+            {progress.quiz_activity.map((quizItem) => (
+              <div
+                key={quizItem.id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3"
+              >
+                <div>
+                  <p className="text-sm font-semibold">{quizItem.title}</p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {quizItem.question_count} questions
+                    {quizItem.latest_attempt
+                      ? ` · Latest score ${quizItem.latest_attempt.score}%`
+                      : " · Not attempted"}
+                  </p>
+                </div>
+                {quizItem.latest_attempt && (
+                  <Button asChild size="sm" variant="outline">
+                    <Link
+                      to="/tutor/analytics"
+                      search={{ attemptId: quizItem.latest_attempt.id }}
+                    >
+                      Review latest attempt
+                    </Link>
+                  </Button>
+                )}
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="rounded-lg border p-4">
+          <div className="flex items-center justify-between gap-3">
+            <div>
+              <h3 className="text-sm font-bold">Student Flashcards</h3>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Open a set to review the generated cards.
+              </p>
+            </div>
+            <Badge variant="secondary">{progress.flashcard_activity.length}</Badge>
+          </div>
+          <div className="mt-4 space-y-3">
+            {progress.flashcard_activity.length === 0 && (
+              <p className="rounded-md border border-dashed p-4 text-sm text-muted-foreground">
+                This student has not generated flashcards for this course yet.
+              </p>
+            )}
+            {progress.flashcard_activity.map((flashcardSet) => (
+              <div
+                key={flashcardSet.id}
+                className="flex flex-wrap items-center justify-between gap-3 rounded-md border p-3"
+              >
+                <div>
+                  <p className="text-sm font-semibold">{flashcardSet.title}</p>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {flashcardSet.card_count} cards
+                  </p>
+                </div>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => setSelectedFlashcardSetId(flashcardSet.id)}
+                >
+                  Review cards
+                </Button>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
       <CoursePerformanceDialog
         open={coursesDialogOpen}
         onOpenChange={setCoursesDialogOpen}
         progress={progress}
       />
+
+      <Dialog
+        open={selectedFlashcardSetId !== null}
+        onOpenChange={(open) => {
+          if (!open) setSelectedFlashcardSetId(null);
+        }}
+      >
+        <DialogContent className="max-h-[88vh] max-w-3xl overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>{selectedFlashcardSet?.title ?? "Flashcards"}</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3">
+            {selectedFlashcardSet?.cards.map((card, index) => (
+              <div key={card.id} className="rounded-lg border p-4">
+                <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                  Card {index + 1}
+                </p>
+                <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                  <div className="rounded-md bg-muted/50 p-3">
+                    <p className="text-xs font-semibold text-muted-foreground">Front</p>
+                    <p className="mt-1 whitespace-pre-wrap text-sm">{card.front}</p>
+                  </div>
+                  <div className="rounded-md bg-primary/5 p-3">
+                    <p className="text-xs font-semibold text-muted-foreground">Back</p>
+                    <p className="mt-1 whitespace-pre-wrap text-sm">{card.back}</p>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </DialogContent>
+      </Dialog>
     </>
   );
 }
@@ -802,12 +971,12 @@ function CoursePerformanceDialog({
         </div>
 
         <div className="relative">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground rtl:left-auto rtl:right-3" />
           <Input
             value={courseSearch}
             onChange={(event) => setCourseSearch(event.target.value)}
             placeholder="Search courses"
-            className="pl-9"
+            className="pl-9 rtl:pl-3 rtl:pr-9"
           />
         </div>
 
@@ -860,16 +1029,29 @@ function CoursePerformanceRow({
             Statistics shown per this specific course.
           </p>
         </div>
-        <Button asChild size="sm" variant="outline">
-          <Link
-            to="/tutor/courses/$courseId"
-            params={{ courseId: String(courseProgress.course.id) }}
-            search={{ section: "students", studentId }}
-            onClick={onNavigate}
-          >
-            <BarChart3 className="h-4 w-4" /> Open analytics
-          </Link>
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          {quiz.latest_attempt_id && (
+            <Button asChild size="sm" variant="outline">
+              <Link
+                to="/tutor/analytics"
+                search={{ attemptId: quiz.latest_attempt_id }}
+                onClick={onNavigate}
+              >
+                Review latest attempt
+              </Link>
+            </Button>
+          )}
+          <Button asChild size="sm" variant="outline">
+            <Link
+              to="/tutor/courses/$courseId"
+              params={{ courseId: String(courseProgress.course.id) }}
+              search={{ section: "students", studentId }}
+              onClick={onNavigate}
+            >
+              <BarChart3 className="h-4 w-4" /> Open analytics
+            </Link>
+          </Button>
+        </div>
       </div>
 
       <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -1099,6 +1281,7 @@ function WeaknessReportPanel({
 }
 
 function ResourcesSection({
+  courseId,
   selectedFile,
   setSelectedFile,
   uploadMutation,
@@ -1106,20 +1289,26 @@ function ResourcesSection({
   deleteResourceMutation,
   resourcesQuery,
 }: {
+  courseId: number;
   selectedFile: File | null;
   setSelectedFile: (file: File | null) => void;
-  uploadMutation: ReturnType<typeof useMutation<unknown, Error, File>>;
-  updateResourceMutation: ReturnType<
+  uploadMutation: ReturnType<
     typeof useMutation<
-      CourseResource,
+      Awaited<ReturnType<typeof uploadCourseResource>>,
       Error,
-      { resourceId: number; file_name: string; is_style_example: boolean }
+      ResourceUploadInput
     >
+  >;
+  updateResourceMutation: ReturnType<
+    typeof useMutation<CourseResource, Error, ResourceUpdateInput>
   >;
   deleteResourceMutation: ReturnType<typeof useMutation<void, Error, number>>;
   resourcesQuery: ReturnType<typeof useQuery<Awaited<ReturnType<typeof listCourseResources>>>>;
 }) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [sourceType, setSourceType] =
+    useState<CourseResourceSourceType>("supplementary");
+  const [educationTrack, setEducationTrack] = useState<EducationTrack>("");
 
   function clearSelectedFile() {
     setSelectedFile(null);
@@ -1133,7 +1322,7 @@ function ResourcesSection({
     <div className="grid gap-5 xl:grid-cols-[360px_1fr]">
       <Card className="h-fit shadow-soft">
         <CardHeader>
-          <CardTitle>Upload a PDF</CardTitle>
+          <CardTitle>Upload a resource</CardTitle>
         </CardHeader>
         <CardContent>
           <form
@@ -1143,7 +1332,18 @@ function ResourcesSection({
               if (!selectedFile) return;
               const formElement = event.currentTarget;
               try {
-                await uploadMutation.mutateAsync(selectedFile);
+                const form = new FormData(formElement);
+                await uploadMutation.mutateAsync({
+                  file: selectedFile,
+                  metadata: {
+                    source_type: sourceType,
+                    education_track: educationTrack,
+                    academic_year: String(form.get("academic_year") ?? "").trim(),
+                    edition: String(form.get("edition") ?? "").trim(),
+                    unit_title: String(form.get("unit_title") ?? "").trim(),
+                    chapter_title: String(form.get("chapter_title") ?? "").trim(),
+                  },
+                });
                 formElement.reset();
                 clearSelectedFile();
               } catch {
@@ -1152,16 +1352,25 @@ function ResourcesSection({
             }}
           >
             <div className={selectedFile ? "hidden" : "space-y-1.5"}>
-              <Label htmlFor="resource-file">Course resource</Label>
-              <Input
+              <input
                 id="resource-file"
                 ref={fileInputRef}
                 type="file"
-                accept="application/pdf,.pdf"
-                required
+                accept="application/pdf,text/plain,.pdf,.txt"
+                className="sr-only"
+                disabled={uploadMutation.isPending}
                 onChange={(event) => setSelectedFile(event.target.files?.[0] ?? null)}
               />
-              <p className="text-xs text-muted-foreground">PDF only, up to 10 MB.</p>
+              <Button
+                type="button"
+                variant="outline"
+                disabled={uploadMutation.isPending}
+                onClick={() => fileInputRef.current?.click()}
+              >
+                <UploadCloud className="h-4 w-4" /> Choose File
+              </Button>
+
+              <p className="text-xs text-muted-foreground">PDF or TXT, up to 200 MB.</p>
             </div>
             {selectedFile && (
               <div className="flex items-center justify-between gap-3 rounded-lg border bg-muted/30 px-3 py-2">
@@ -1182,6 +1391,55 @@ function ResourcesSection({
                 </Button>
               </div>
             )}
+            <details className="rounded-lg border p-3">
+              <summary className="cursor-pointer text-sm font-medium">
+                Syrian curriculum details (optional)
+              </summary>
+              <div className="mt-4 grid gap-3">
+                <div className="space-y-1.5">
+                  <Label>Source type</Label>
+                  <Select
+                    value={sourceType}
+                    onValueChange={(value) =>
+                      setSourceType(value as CourseResourceSourceType)
+                    }
+                  >
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="official_textbook">Official textbook</SelectItem>
+                      <SelectItem value="teacher_notes">Teacher notes</SelectItem>
+                      <SelectItem value="worksheet">Worksheet</SelectItem>
+                      <SelectItem value="supplementary">Supplementary material</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="space-y-1.5">
+                  <Label>Education track</Label>
+                  <Select
+                    value={educationTrack || "unspecified"}
+                    onValueChange={(value) =>
+                      setEducationTrack(
+                        value === "unspecified" ? "" : (value as EducationTrack),
+                      )
+                    }
+                  >
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="unspecified">Not specified</SelectItem>
+                      <SelectItem value="general">General</SelectItem>
+                      <SelectItem value="scientific">Scientific</SelectItem>
+                      <SelectItem value="literary">Literary</SelectItem>
+                      <SelectItem value="vocational">Vocational</SelectItem>
+                      <SelectItem value="other">Other</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <Input name="academic_year" placeholder="Academic year, e.g. 2025–2026" />
+                <Input name="edition" placeholder="Edition" />
+                <Input name="unit_title" placeholder="Unit title" />
+                <Input name="chapter_title" placeholder="Chapter title" />
+              </div>
+            </details>
             {uploadMutation.error && (
               <Alert variant="destructive">
                 <AlertDescription>{uploadMutation.error.message}</AlertDescription>
@@ -1193,9 +1451,12 @@ function ResourcesSection({
               className="w-full gradient-ai text-white"
             >
               <UploadCloud className="h-4 w-4" />
-              {uploadMutation.isPending ? "Uploading..." : "Upload PDF"}
+              {uploadMutation.isPending ? "Uploading..." : "Upload Resource"}
             </Button>
           </form>
+          <div className="mt-4">
+            <ResourceProcessingJobs courseId={courseId} />
+          </div>
         </CardContent>
       </Card>
 
@@ -1216,7 +1477,9 @@ function ResourcesSection({
             <div className="rounded-lg border border-dashed p-8 text-center">
               <FileText className="mx-auto h-8 w-8 text-muted-foreground" />
               <p className="mt-2 text-sm font-medium">No resources uploaded</p>
-              <p className="text-xs text-muted-foreground">Upload the first PDF for this course.</p>
+              <p className="text-xs text-muted-foreground">
+                Upload the first PDF or TXT resource for this course.
+              </p>
             </div>
           )}
           <div className="space-y-3">
@@ -1242,11 +1505,7 @@ function ResourceRow({
 }: {
   resource: CourseResource;
   updateResourceMutation: ReturnType<
-    typeof useMutation<
-      CourseResource,
-      Error,
-      { resourceId: number; file_name: string; is_style_example: boolean }
-    >
+    typeof useMutation<CourseResource, Error, ResourceUpdateInput>
   >;
   deleteResourceMutation: ReturnType<typeof useMutation<void, Error, number>>;
 }) {
@@ -1261,6 +1520,11 @@ function ResourceRow({
           <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
             <span>{formatFileSize(resource.file_size)}</span>
             {resource.is_style_example && <span>Style example</span>}
+            <span>{resource.source_type.replaceAll("_", " ")}</span>
+            {resource.education_track && <span>{resource.education_track} track</span>}
+            {resource.academic_year && <span>{resource.academic_year}</span>}
+            {resource.unit_title && <span>{resource.unit_title}</span>}
+            {resource.chapter_title && <span>{resource.chapter_title}</span>}
           </div>
         </div>
       </div>
@@ -1286,15 +1550,15 @@ function EditResourceDialog({
 }: {
   resource: CourseResource;
   updateResourceMutation: ReturnType<
-    typeof useMutation<
-      CourseResource,
-      Error,
-      { resourceId: number; file_name: string; is_style_example: boolean }
-    >
+    typeof useMutation<CourseResource, Error, ResourceUpdateInput>
   >;
 }) {
   const [open, setOpen] = useState(false);
   const [isStyleExample, setIsStyleExample] = useState(resource.is_style_example);
+  const [sourceType, setSourceType] =
+    useState<CourseResourceSourceType>(resource.source_type);
+  const [educationTrack, setEducationTrack] =
+    useState<EducationTrack>(resource.education_track);
 
   return (
     <Dialog
@@ -1303,6 +1567,8 @@ function EditResourceDialog({
         setOpen(nextOpen);
         if (nextOpen) {
           setIsStyleExample(resource.is_style_example);
+          setSourceType(resource.source_type);
+          setEducationTrack(resource.education_track);
           updateResourceMutation.reset();
         }
       }}
@@ -1324,8 +1590,16 @@ function EditResourceDialog({
             try {
               await updateResourceMutation.mutateAsync({
                 resourceId: resource.id,
-                file_name: String(form.get("file_name")),
-                is_style_example: isStyleExample,
+                input: {
+                  file_name: String(form.get("file_name")),
+                  is_style_example: isStyleExample,
+                  source_type: sourceType,
+                  education_track: educationTrack,
+                  academic_year: String(form.get("academic_year") ?? "").trim(),
+                  edition: String(form.get("edition") ?? "").trim(),
+                  unit_title: String(form.get("unit_title") ?? "").trim(),
+                  chapter_title: String(form.get("chapter_title") ?? "").trim(),
+                },
               });
               setOpen(false);
             } catch {
@@ -1360,6 +1634,64 @@ function EditResourceDialog({
               Style examples can later help the AI match the tutor&apos;s teaching style.
             </p>
           </div>
+          {!isStyleExample && (
+            <div className="grid gap-3 rounded-lg border p-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label>Source type</Label>
+                <Select
+                  value={sourceType}
+                  onValueChange={(value) =>
+                    setSourceType(value as CourseResourceSourceType)
+                  }
+                >
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="official_textbook">Official textbook</SelectItem>
+                    <SelectItem value="teacher_notes">Teacher notes</SelectItem>
+                    <SelectItem value="worksheet">Worksheet</SelectItem>
+                    <SelectItem value="supplementary">Supplementary material</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1.5">
+                <Label>Education track</Label>
+                <Select
+                  value={educationTrack || "unspecified"}
+                  onValueChange={(value) =>
+                    setEducationTrack(
+                      value === "unspecified" ? "" : (value as EducationTrack),
+                    )
+                  }
+                >
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="unspecified">Not specified</SelectItem>
+                    <SelectItem value="general">General</SelectItem>
+                    <SelectItem value="scientific">Scientific</SelectItem>
+                    <SelectItem value="literary">Literary</SelectItem>
+                    <SelectItem value="vocational">Vocational</SelectItem>
+                    <SelectItem value="other">Other</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <Input
+                name="academic_year"
+                defaultValue={resource.academic_year}
+                placeholder="Academic year"
+              />
+              <Input name="edition" defaultValue={resource.edition} placeholder="Edition" />
+              <Input
+                name="unit_title"
+                defaultValue={resource.unit_title}
+                placeholder="Unit title"
+              />
+              <Input
+                name="chapter_title"
+                defaultValue={resource.chapter_title}
+                placeholder="Chapter title"
+              />
+            </div>
+          )}
           {updateResourceMutation.error && (
             <Alert variant="destructive">
               <AlertDescription>{updateResourceMutation.error.message}</AlertDescription>

@@ -22,9 +22,9 @@ export function TutorLayout({
   const queryClient = useQueryClient();
   const { data: user } = useCurrentUser();
   const pathname = useRouterState({ select: (state) => state.location.pathname });
-  const dashboardPath = user?.role === "teacher" ? "/tutor/courses" : "/login";
+  const dashboardPath = user?.role === "teacher" ? "/tutor/subjects" : "/login";
   const navItems = [
-    { to: "/tutor/courses", label: "Courses" },
+    { to: "/tutor/subjects", label: "Subjects" },
     { to: "/tutor/digital-twin", label: "Digital Twin" },
     { to: "/tutor/syllabus", label: "Syllabus" },
     { to: "/tutor/analytics", label: "Analytics" },

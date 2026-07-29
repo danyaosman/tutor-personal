@@ -4,6 +4,7 @@ from rest_framework import serializers
 class CourseChatRequestSerializer(serializers.Serializer):
     message = serializers.CharField(max_length=4000, trim_whitespace=True)
     session_id = serializers.IntegerField(required=False)
+    language = serializers.ChoiceField(choices=["en", "ar"], default="en")
 
 
 class CourseChatSourceSerializer(serializers.Serializer):

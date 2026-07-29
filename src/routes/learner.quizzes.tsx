@@ -3,6 +3,16 @@ import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { LearnerLayout } from "@/components/learner/LearnerLayout";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -15,6 +25,7 @@ import {
 } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { RadioGroup, RadioGroupItem } from "@/components/ui/radio-group";
+import { Textarea } from "@/components/ui/textarea";
 import {
   Table,
   TableBody,
@@ -24,6 +35,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import {
+  deleteQuiz,
   getQuiz,
   getQuizAttempt,
   listEnrolledCourses,
@@ -32,7 +44,7 @@ import {
   type QuizAttemptResult,
   type QuizDetail,
 } from "@/lib/api";
-import { CheckCircle2, Eye, Loader2, Play, RotateCcw, XCircle } from "lucide-react";
+import { CheckCircle2, Eye, Loader2, Play, RotateCcw, Trash2, XCircle } from "lucide-react";
 import {
   Select,
   SelectContent,
@@ -40,17 +52,29 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { useEduLang } from "@/lib/edumindUi";
 
 export const Route = createFileRoute("/learner/quizzes")({
   head: () => ({ meta: [{ title: "Quizzes - AI Tutor" }] }),
   component: LearnerQuizzes,
 });
 
+function learnerFriendlyFeedback(value: string) {
+  return value
+    .replace(/^the student correctly identified that\s+/i, "You got this right: ")
+    .replace(/^the student correctly (explained|stated|noted)\s+/i, "You $1 ")
+    .replace(/\bthe student's\b/gi, "your")
+    .replace(/\bthe student\b/gi, "you")
+    .replace(/,?\s+but (missed|did not mention)\s+/i, "; just add ");
+}
+
 function LearnerQuizzes() {
   const queryClient = useQueryClient();
+  const { lang } = useEduLang();
   const [activeQuizId, setActiveQuizId] = useState<number | null>(null);
   const [previousAttemptId, setPreviousAttemptId] = useState<number | null>(null);
   const [selectedCourseId, setSelectedCourseId] = useState("all");
+  const [quizToDelete, setQuizToDelete] = useState<{ id: number; title: string } | null>(null);
   const [answers, setAnswers] = useState<Record<number, string>>({});
   const [result, setResult] = useState<QuizAttemptResult | null>(null);
 
@@ -80,13 +104,36 @@ function LearnerQuizzes() {
     mutationFn: (quiz: QuizDetail) =>
       submitQuizAttempt(
         quiz.id,
-        quiz.questions.map((question) => ({
-          question_id: question.id,
-          selected_option: answers[question.id] ?? "",
-        })),
+        quiz.questions.map((question) => {
+          const response = answers[question.id] ?? "";
+          return question.question_type === "free_text"
+            ? {
+                question_id: question.id,
+                written_answer: response,
+              }
+            : {
+                question_id: question.id,
+                selected_option: response,
+              };
+        }),
+        lang,
       ),
     onSuccess: async (attempt) => {
       setResult(attempt);
+      await queryClient.invalidateQueries({ queryKey: ["learner-quizzes"] });
+    },
+  });
+
+  const deleteQuizMutation = useMutation({
+    mutationFn: deleteQuiz,
+    onSuccess: async (_result, quizId) => {
+      setQuizToDelete(null);
+      if (activeQuizId === quizId) setActiveQuizId(null);
+      setPreviousAttemptId(null);
+      await queryClient.invalidateQueries({ queryKey: ["learner-quizzes"] });
+      await queryClient.invalidateQueries({ queryKey: ["analytics", "learner"] });
+    },
+    onError: async () => {
       await queryClient.invalidateQueries({ queryKey: ["learner-quizzes"] });
     },
   });
@@ -143,7 +190,6 @@ function LearnerQuizzes() {
           <AlertDescription>{quizzesQuery.error.message}</AlertDescription>
         </Alert>
       )}
-
       {quizzesQuery.data?.length === 0 && (
         <Card className="border-dashed p-10 text-center shadow-soft">
           <h3 className="font-semibold">No quizzes yet</h3>
@@ -224,6 +270,18 @@ function LearnerQuizzes() {
                           )}
                           {completed ? "Retake" : "Start"}
                         </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="text-destructive hover:text-destructive"
+                          disabled={deleteQuizMutation.isPending}
+                          onClick={() => {
+                            deleteQuizMutation.reset();
+                            setQuizToDelete({ id: quiz.id, title: quiz.title });
+                          }}
+                        >
+                          <Trash2 className="h-3.5 w-3.5" /> Delete
+                        </Button>
                       </div>
                     </TableCell>
                   </TableRow>
@@ -233,6 +291,52 @@ function LearnerQuizzes() {
           </Table>
         </Card>
       )}
+
+      <AlertDialog
+        open={quizToDelete !== null}
+        onOpenChange={(open) => {
+          if (!open && !deleteQuizMutation.isPending) {
+            setQuizToDelete(null);
+            deleteQuizMutation.reset();
+          }
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete this quiz?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {quizToDelete
+                ? lang === "ar"
+                  ? `هل تريد حذف "${quizToDelete.title}" وكل محاولاته التدريبية؟`
+                  : `Delete "${quizToDelete.title}" and all of its practice attempts?`
+                : ""}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {deleteQuizMutation.error && (
+            <Alert variant="destructive">
+              <AlertDescription>We could not delete this quiz. Please try again.</AlertDescription>
+            </Alert>
+          )}
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleteQuizMutation.isPending}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={deleteQuizMutation.isPending || quizToDelete === null}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              onClick={async (event) => {
+                event.preventDefault();
+                if (!quizToDelete) return;
+                try {
+                  await deleteQuizMutation.mutateAsync(quizToDelete.id);
+                } catch {
+                  // Keep the dialog open and show the friendly error above.
+                }
+              }}
+            >
+              {deleteQuizMutation.isPending ? "Deleting..." : "Delete Quiz"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <Dialog
         open={Boolean(activeQuizId)}
@@ -266,7 +370,9 @@ function LearnerQuizzes() {
           {activeQuiz && !result && (
             <div className="space-y-5">
               <div className="text-sm text-muted-foreground">
-                {answeredCount} of {activeQuiz.questions.length} answered
+                {lang === "ar"
+                  ? `تمت الإجابة عن ${answeredCount} من ${activeQuiz.questions.length}`
+                  : `${answeredCount} of ${activeQuiz.questions.length} answered`}
               </div>
 
               {activeQuiz.questions.map((question, index) => (
@@ -275,27 +381,43 @@ function LearnerQuizzes() {
                     Question {index + 1}
                   </div>
                   <div className="mt-1 font-semibold">{question.question_text}</div>
+                  {question.question_type === "free_text" ? (
+                    <div className="mt-4 space-y-2">
+                      <Label htmlFor={`q-${question.id}`} className="text-sm font-medium">
+                        Write your answer
+                      </Label>
+                      <Textarea
+                        id={`q-${question.id}`}
+                        value={answers[question.id] ?? ""}
+                        onChange={(event) =>
+                          setAnswers((current) => ({ ...current, [question.id]: event.target.value }))
+                        }
+                        placeholder="Type your answer here..."
+                        className="min-h-32"
+                      />
+                    </div>
+                  ) : (
+                    <RadioGroup
+                      value={answers[question.id]}
+                      onValueChange={(value) =>
+                        setAnswers((current) => ({ ...current, [question.id]: value }))
+                      }
+                      className="mt-4 space-y-2"
+                    >
+                      {question.options.map((option) => {
+                        const id = `q-${question.id}-${option.key}`;
 
-                  <RadioGroup
-                    value={answers[question.id]}
-                    onValueChange={(value) =>
-                      setAnswers((current) => ({ ...current, [question.id]: value }))
-                    }
-                    className="mt-4 space-y-2"
-                  >
-                    {question.options.map((option) => {
-                      const id = `q-${question.id}-${option.key}`;
-
-                      return (
-                        <div key={option.key} className="flex items-center gap-2">
-                          <RadioGroupItem value={option.key} id={id} />
-                          <Label htmlFor={id} className="text-sm leading-relaxed">
-                            <span className="font-semibold">{option.key}.</span> {option.text}
-                          </Label>
-                        </div>
-                      );
-                    })}
-                  </RadioGroup>
+                        return (
+                          <div key={option.key} className="flex items-center gap-2">
+                            <RadioGroupItem value={option.key} id={id} />
+                            <Label htmlFor={id} className="text-sm leading-relaxed">
+                              <span className="font-semibold">{option.key}.</span> {option.text}
+                            </Label>
+                          </div>
+                        );
+                      })}
+                    </RadioGroup>
+                  )}
                 </div>
               ))}
             </div>
@@ -311,7 +433,11 @@ function LearnerQuizzes() {
               {result.answers.map((answer, index) => (
                 <div key={answer.question.id} className="rounded-xl border p-4">
                   <div className="flex items-start gap-2">
-                    {answer.is_correct ? (
+                    {answer.question.question_type === "free_text" ? (
+                      <Badge variant="secondary" className="mt-0.5">
+                        {answer.score ?? 0}%
+                      </Badge>
+                    ) : answer.is_correct ? (
                       <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />
                     ) : (
                       <XCircle className="mt-0.5 h-5 w-5 shrink-0 text-rose-600" />
@@ -321,19 +447,61 @@ function LearnerQuizzes() {
                         Question {index + 1}
                       </div>
                       <div className="mt-1 font-semibold">{answer.question.question_text}</div>
-                      <div className="mt-3 text-sm">
-                        Your answer:{" "}
-                        <span className="font-semibold">
-                          {answer.selected_option || "No answer"}
-                        </span>
-                      </div>
-                      <div className="text-sm">
-                        Correct answer:{" "}
-                        <span className="font-semibold">{answer.question.correct_option}</span>
-                      </div>
-                      <p className="mt-2 text-sm text-muted-foreground">
-                        {answer.question.explanation}
-                      </p>
+                      {answer.question.question_type === "free_text" ? (
+                        <div className="mt-3 space-y-2">
+                          <div className="text-sm">
+                            Your answer:{" "}
+                            <span className="font-semibold">
+                              {answer.written_answer || "No answer"}
+                            </span>
+                          </div>
+                          <div className="text-sm">
+                            AI score:{" "}
+                            <span className="font-semibold">
+                              {answer.ai_score !== null ? `${answer.ai_score}%` : "-"}
+                            </span>
+                          </div>
+                          <div className="text-sm">
+                            Teacher score:{" "}
+                            <span className="font-semibold">
+                              {answer.teacher_score !== null ? `${answer.teacher_score}%` : "-"}
+                            </span>
+                          </div>
+                          {answer.teacher_feedback ? (
+                            <p className="text-sm text-muted-foreground">{answer.teacher_feedback}</p>
+                          ) : answer.ai_feedback ? (
+                            <p className="text-sm text-muted-foreground">
+                              {learnerFriendlyFeedback(answer.ai_feedback)}
+                            </p>
+                          ) : null}
+                          {answer.question.expected_answer && (
+                            <details className="rounded-lg bg-muted/40 px-3 py-2 text-sm">
+                              <summary className="cursor-pointer font-medium">
+                                See a sample answer
+                              </summary>
+                              <p className="mt-2 text-muted-foreground">
+                                {answer.question.expected_answer}
+                              </p>
+                            </details>
+                          )}
+                        </div>
+                      ) : (
+                        <>
+                          <div className="mt-3 text-sm">
+                            Your answer:{" "}
+                            <span className="font-semibold">
+                              {answer.selected_option || "No answer"}
+                            </span>
+                          </div>
+                          <div className="text-sm">
+                            Correct answer:{" "}
+                            <span className="font-semibold">{answer.question.correct_option}</span>
+                          </div>
+                          <p className="mt-2 text-sm text-muted-foreground">
+                            {answer.question.explanation}
+                          </p>
+                        </>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -403,7 +571,11 @@ function LearnerQuizzes() {
                 return (
                   <div key={answer.question.id} className="rounded-xl border p-4">
                     <div className="flex items-start gap-2">
-                      {answer.is_correct ? (
+                      {answer.question.question_type === "free_text" ? (
+                        <Badge variant="secondary" className="mt-0.5">
+                          {answer.score ?? 0}%
+                        </Badge>
+                      ) : answer.is_correct ? (
                         <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" />
                       ) : (
                         <XCircle className="mt-0.5 h-5 w-5 shrink-0 text-rose-600" />
@@ -413,25 +585,54 @@ function LearnerQuizzes() {
                           Question {index + 1}
                         </div>
                         <div className="mt-1 font-semibold">{answer.question.question_text}</div>
-                        <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                          <AnswerBox
-                            label="Your answer"
-                            value={
-                              answer.selected_option
-                                ? `${answer.selected_option} - ${selectedChoice?.text ?? ""}`
-                                : "No answer"
-                            }
-                          />
-                          <AnswerBox
-                            label="Correct answer"
-                            value={`${answer.question.correct_option} - ${
-                              correctChoice?.text ?? ""
-                            }`}
-                          />
-                        </div>
-                        <p className="mt-3 text-sm text-muted-foreground">
-                          {answer.question.explanation}
-                        </p>
+                        {answer.question.question_type === "free_text" ? (
+                          <div className="mt-3 space-y-3">
+                            <AnswerBox
+                              label="Your answer"
+                              value={answer.written_answer || "No answer"}
+                            />
+                            <div className="grid gap-3 sm:grid-cols-2">
+                              <AnswerBox
+                                label="AI score"
+                                value={answer.ai_score !== null ? `${answer.ai_score}%` : "-"}
+                              />
+                              <AnswerBox
+                                label="Teacher score"
+                                value={
+                                  answer.teacher_score !== null ? `${answer.teacher_score}%` : "-"
+                                }
+                              />
+                            </div>
+                            {answer.teacher_feedback || answer.ai_feedback ? (
+                              <p className="text-sm text-muted-foreground">
+                                {answer.teacher_feedback ||
+                                  learnerFriendlyFeedback(answer.ai_feedback)}
+                              </p>
+                            ) : null}
+                          </div>
+                        ) : (
+                          <>
+                            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                              <AnswerBox
+                                label="Your answer"
+                                value={
+                                  answer.selected_option
+                                    ? `${answer.selected_option} - ${selectedChoice?.text ?? ""}`
+                                    : "No answer"
+                                }
+                              />
+                              <AnswerBox
+                                label="Correct answer"
+                                value={`${answer.question.correct_option} - ${
+                                  correctChoice?.text ?? ""
+                                }`}
+                              />
+                            </div>
+                            <p className="mt-3 text-sm text-muted-foreground">
+                              {answer.question.explanation}
+                            </p>
+                          </>
+                        )}
                       </div>
                     </div>
                   </div>

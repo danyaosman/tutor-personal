@@ -4,8 +4,9 @@ from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
 
+from accounts.models import StudentProfile
 from ai_tutor.models import ResourceChunk
-from courses.models import Classroom, ClassroomEnrollment, Course, CourseResource
+from courses.models import Course, CourseResource, Subject, SubjectEnrollment
 from .models import Flashcard, FlashcardSet
 
 User = get_user_model()
@@ -29,12 +30,19 @@ class FlashcardAPITests(APITestCase):
             password="StrongPassword123!",
             role=User.STUDENT,
         )
+        StudentProfile.objects.create(user=self.student, grade_level="10")
+        StudentProfile.objects.create(user=self.other_student, grade_level="10")
+        self.subject = Subject.objects.create(
+            teacher=self.teacher,
+            name="Science",
+            description="Science subject",
+            grade_level=10,
+        )
         self.course = Course.objects.create(
             teacher=self.teacher,
             title="Biology Basics",
             description="Learn biology.",
-            subject="Science",
-            grade_level="10",
+            subject=self.subject,
             status="active",
         )
         self.resource = CourseResource.objects.create(
@@ -56,8 +64,7 @@ class FlashcardAPITests(APITestCase):
             page_number=2,
             content="Photosynthesis lets plants convert light energy into chemical energy stored as glucose.",
         )
-        self.classroom = Classroom.objects.create(course=self.course, name="Default Class")
-        ClassroomEnrollment.objects.create(student=self.student, classroom=self.classroom)
+        SubjectEnrollment.objects.create(student=self.student, subject=self.subject)
 
     def test_student_generates_flashcards_from_enrolled_course(self):
         self.client.force_authenticate(user=self.student)
@@ -119,12 +126,17 @@ class FlashcardAPITests(APITestCase):
             front="Hidden",
             back="Hidden",
         )
+        unenrolled_subject = Subject.objects.create(
+            teacher=self.teacher,
+            name="Chemistry",
+            description="Chemistry subject",
+            grade_level=10,
+        )
         unenrolled_course = Course.objects.create(
             teacher=self.teacher,
             title="Chemistry Basics",
             description="Learn chemistry.",
-            subject="Science",
-            grade_level="10",
+            subject=unenrolled_subject,
             status="active",
         )
         unenrolled_set = FlashcardSet.objects.create(
@@ -157,6 +169,31 @@ class FlashcardAPITests(APITestCase):
         self.assertEqual(detail_response.data["cards"][0]["front"], "What are cells?")
         self.assertEqual(hidden_response.status_code, status.HTTP_404_NOT_FOUND)
         self.assertEqual(unenrolled_response.status_code, status.HTTP_404_NOT_FOUND)
+
+    def test_student_deletes_only_their_flashcard_set(self):
+        own_set = FlashcardSet.objects.create(
+            course=self.course,
+            student=self.student,
+            title="My practice cards",
+        )
+        other_set = FlashcardSet.objects.create(
+            course=self.course,
+            student=self.other_student,
+            title="Another student's cards",
+        )
+        self.client.force_authenticate(user=self.student)
+
+        delete_response = self.client.delete(
+            reverse("learner-flashcard-set-detail", kwargs={"set_pk": own_set.id})
+        )
+        forbidden_response = self.client.delete(
+            reverse("learner-flashcard-set-detail", kwargs={"set_pk": other_set.id})
+        )
+
+        self.assertEqual(delete_response.status_code, status.HTTP_204_NO_CONTENT)
+        self.assertEqual(forbidden_response.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertFalse(FlashcardSet.objects.filter(pk=own_set.id).exists())
+        self.assertTrue(FlashcardSet.objects.filter(pk=other_set.id).exists())
 
     def test_tutor_cannot_use_learner_flashcard_generation(self):
         self.client.force_authenticate(user=self.teacher)

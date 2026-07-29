@@ -3,8 +3,9 @@ from django.urls import reverse
 from rest_framework import status
 from rest_framework.test import APITestCase
 
+from accounts.models import StudentProfile
 from ai_tutor.models import ChatMessage, ChatSession
-from courses.models import Classroom, ClassroomEnrollment, Course, CourseResource
+from courses.models import Course, CourseResource, Subject, SubjectEnrollment
 from flashcards.models import Flashcard, FlashcardSet
 from quizzes.models import Quiz, QuizAnswer, QuizAttempt, QuizQuestion
 
@@ -35,34 +36,40 @@ class WeaknessReportAPITests(APITestCase):
             password="StrongPassword123!",
             role=User.STUDENT,
         )
+        StudentProfile.objects.create(user=self.student, grade_level="10")
+        StudentProfile.objects.create(user=self.other_student, grade_level="10")
+        self.subject = Subject.objects.create(
+            teacher=self.teacher,
+            name="Biology",
+            description="Biology subject",
+            grade_level=10,
+        )
+        self.other_subject = Subject.objects.create(
+            teacher=self.other_teacher,
+            name="Math",
+            description="Math subject",
+            grade_level=10,
+        )
         self.course = Course.objects.create(
             teacher=self.teacher,
             title="Biology Basics",
             description="Intro biology.",
-            subject="Biology",
-            grade_level="10",
+            subject=self.subject,
             status="active",
         )
         self.other_course = Course.objects.create(
             teacher=self.other_teacher,
             title="Geometry",
             description="Geometry basics.",
-            subject="Math",
-            grade_level="10",
+            subject=self.other_subject,
             status="active",
         )
-        self.classroom = Classroom.objects.create(
-            course=self.course,
-            name="Default Class",
-        )
-        ClassroomEnrollment.objects.create(
-            student=self.student,
-            classroom=self.classroom,
-        )
+        SubjectEnrollment.objects.create(student=self.student, subject=self.subject)
 
     def create_quiz_attempt_with_wrong_answer(self):
         quiz = Quiz.objects.create(
             course=self.course,
+            student=self.student,
             title="Biology Quiz",
             difficulty_level="medium",
         )
@@ -165,13 +172,9 @@ class WeaknessReportAPITests(APITestCase):
         self.assertEqual(response.data["weak_topics"], [{"topic": "Genetics"}])
 
     def test_teacher_cannot_view_another_teachers_weakness_report_detail(self):
-        other_classroom = Classroom.objects.create(
-            course=self.other_course,
-            name="Other Class",
-        )
-        ClassroomEnrollment.objects.create(
+        SubjectEnrollment.objects.create(
             student=self.other_student,
-            classroom=other_classroom,
+            subject=self.other_subject,
         )
         report = WeaknessReport.objects.create(
             student=self.other_student,
@@ -279,6 +282,7 @@ class WeaknessReportAPITests(APITestCase):
     def test_tutor_overview_limits_recent_activity_to_three_items(self):
         quiz = Quiz.objects.create(
             course=self.course,
+            student=self.student,
             title="Recent Activity Quiz",
             difficulty_level="medium",
         )
@@ -311,6 +315,12 @@ class WeaknessReportAPITests(APITestCase):
 
     def test_learner_overview_returns_own_activity(self):
         self.create_quiz_attempt_with_wrong_answer()
+        Quiz.objects.create(
+            student=self.other_student,
+            course=self.course,
+            title="Another student's personal quiz",
+            difficulty_level="medium",
+        )
         card_set = FlashcardSet.objects.create(
             student=self.student,
             course=self.course,
@@ -334,10 +344,39 @@ class WeaknessReportAPITests(APITestCase):
         self.assertEqual(response.data["summary"]["flashcard_card_count"], 1)
         self.assertEqual(response.data["summary"]["student_chat_message_count"], 1)
         self.assertEqual(response.data["course_progress"][0]["title"], self.course.title)
+        self.assertEqual(response.data["course_progress"][0]["quiz_count"], 1)
+
+    def test_teacher_attempt_queue_is_searchable_and_returns_only_latest_attempt(self):
+        self.student.email = "learner@example.com"
+        self.student.save(update_fields=["email"])
+        quiz = Quiz.objects.create(
+            student=self.student,
+            course=self.course,
+            title="Review Queue Quiz",
+            difficulty_level="medium",
+        )
+        QuizAttempt.objects.create(student=self.student, quiz=quiz, score=40)
+        latest_attempt = QuizAttempt.objects.create(
+            student=self.student,
+            quiz=quiz,
+            score=80,
+        )
+        self.client.force_authenticate(user=self.teacher)
+
+        response = self.client.get(
+            reverse("tutor-quiz-attempt-list"),
+            {"search": "learner@example.com"},
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["count"], 1)
+        self.assertEqual(response.data["results"][0]["id"], latest_attempt.id)
+        self.assertEqual(response.data["results"][0]["student_email"], "learner@example.com")
 
     def test_learner_overview_limits_recent_attempts_to_three_items(self):
         quiz = Quiz.objects.create(
             course=self.course,
+            student=self.student,
             title="Learner Recent Quiz",
             difficulty_level="medium",
         )

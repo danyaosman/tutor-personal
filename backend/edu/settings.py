@@ -11,6 +11,8 @@ https://docs.djangoproject.com/en/6.0/ref/settings/
 """
 
 import os
+import sys
+from datetime import timedelta
 from pathlib import Path
 
 from django.core.exceptions import ImproperlyConfigured
@@ -18,7 +20,11 @@ from dotenv import load_dotenv
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
-load_dotenv(BASE_DIR / ".env", override=True)
+# Real deployment environment variables must take precedence over the local
+# convenience file. This prevents a checked deployment value being silently
+# replaced by a stale development setting.
+load_dotenv(BASE_DIR / ".env", override=False)
+TESTING = "test" in sys.argv
 
 
 # Quick-start development settings - unsuitable for production
@@ -59,6 +65,23 @@ AI_MODEL = os.getenv("AI_MODEL", "openrouter/auto")
 AI_REQUEST_TIMEOUT = int(os.getenv("AI_REQUEST_TIMEOUT", "30"))
 AI_SITE_URL = os.getenv("AI_SITE_URL", "http://localhost:5173")
 AI_APP_NAME = os.getenv("AI_APP_NAME", "EduMind")
+EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "BAAI/bge-m3")
+EMBEDDING_MODEL_REVISION = os.getenv("EMBEDDING_MODEL_REVISION", "").strip()
+EMBEDDING_LOCAL_ONLY = os.getenv("EMBEDDING_LOCAL_ONLY", "True").lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+REDIS_URL = os.getenv("REDIS_URL", "redis://127.0.0.1:6379/0")
+RESOURCE_JOB_MAX_RETRIES = int(os.getenv("RESOURCE_JOB_MAX_RETRIES", "2"))
+RESOURCE_JOB_TIME_LIMIT_MS = int(
+    os.getenv("RESOURCE_JOB_TIME_LIMIT_MS", "3600000")
+)
+RAG_MAX_COSINE_DISTANCE = float(
+    os.getenv("RAG_MAX_COSINE_DISTANCE", "2.0" if TESTING else "0.75")
+)
+RAG_MIN_KEYWORD_OVERLAP = float(os.getenv("RAG_MIN_KEYWORD_OVERLAP", "0.34"))
 
 
 # Application definition
@@ -78,6 +101,7 @@ INSTALLED_APPS = [
     "analytics",
     "rest_framework",
     "rest_framework_simplejwt",
+    "rest_framework_simplejwt.token_blacklist",
     "django_filters",
     "corsheaders",
 ]
@@ -94,6 +118,35 @@ REST_FRAMEWORK = {
     "DEFAULT_FILTER_BACKENDS": (
         "django_filters.rest_framework.DjangoFilterBackend",
     ),
+    "DEFAULT_THROTTLE_RATES": (
+        {
+            "auth": "10000/minute",
+            "resource_upload": "10000/minute",
+            "ai_chat": "10000/minute",
+            "ai_generation": "10000/minute",
+            "ai_grading": "10000/minute",
+        }
+        if TESTING
+        else {
+            "auth": os.getenv("AUTH_RATE_LIMIT", "20/minute"),
+            "resource_upload": os.getenv("RESOURCE_UPLOAD_RATE_LIMIT", "20/hour"),
+            "ai_chat": os.getenv("AI_CHAT_RATE_LIMIT", "60/hour"),
+            "ai_generation": os.getenv("AI_GENERATION_RATE_LIMIT", "30/hour"),
+            "ai_grading": os.getenv("AI_GRADING_RATE_LIMIT", "60/hour"),
+        }
+    ),
+}
+
+SIMPLE_JWT = {
+    "ACCESS_TOKEN_LIFETIME": timedelta(
+        minutes=int(os.getenv("JWT_ACCESS_MINUTES", "15"))
+    ),
+    "REFRESH_TOKEN_LIFETIME": timedelta(
+        days=int(os.getenv("JWT_REFRESH_DAYS", "7"))
+    ),
+    "ROTATE_REFRESH_TOKENS": True,
+    "BLACKLIST_AFTER_ROTATION": True,
+    "UPDATE_LAST_LOGIN": False,
 }
 
 MIDDLEWARE = [
@@ -106,6 +159,42 @@ MIDDLEWARE = [
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
 ]
+
+# Local development remains HTTP-friendly. Production deployments should enable
+# these values through environment variables after TLS is configured.
+SECURE_SSL_REDIRECT = os.getenv("DJANGO_SECURE_SSL_REDIRECT", "False").lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+SESSION_COOKIE_SECURE = os.getenv("DJANGO_SESSION_COOKIE_SECURE", "False").lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+CSRF_COOKIE_SECURE = os.getenv("DJANGO_CSRF_COOKIE_SECURE", "False").lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+SECURE_HSTS_SECONDS = int(os.getenv("DJANGO_SECURE_HSTS_SECONDS", "0"))
+SECURE_HSTS_INCLUDE_SUBDOMAINS = os.getenv(
+    "DJANGO_SECURE_HSTS_INCLUDE_SUBDOMAINS",
+    "False",
+).lower() in {"1", "true", "yes", "on"}
+SECURE_HSTS_PRELOAD = os.getenv("DJANGO_SECURE_HSTS_PRELOAD", "False").lower() in {
+    "1",
+    "true",
+    "yes",
+    "on",
+}
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+SECURE_CONTENT_TYPE_NOSNIFF = True
+SECURE_REFERRER_POLICY = "same-origin"
+X_FRAME_OPTIONS = "DENY"
 
 ROOT_URLCONF = 'edu.urls'
 
@@ -140,6 +229,10 @@ DATABASES = {
         "PASSWORD": os.getenv("DB_PASSWORD"),
         "HOST": os.getenv("DB_HOST"),
         "PORT": os.getenv("DB_PORT"),
+        "CONN_MAX_AGE": int(os.getenv("DB_CONN_MAX_AGE", "60")),
+        "OPTIONS": {
+            "connect_timeout": int(os.getenv("DB_CONNECT_TIMEOUT", "5")),
+        },
     }
 }
 

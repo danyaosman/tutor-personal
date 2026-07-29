@@ -4,12 +4,14 @@ from .views import (
     CourseWeaknessReportListView,
     GenerateCourseWeaknessReportView,
     LearnerAnalyticsOverviewView,
+    TutorQuizAttemptListView,
     TutorAnalyticsOverviewView,
     WeaknessReportDetailView,
 )
 
 urlpatterns = [
     path("tutor/overview/", TutorAnalyticsOverviewView.as_view(), name="tutor-analytics-overview"),
+    path("tutor/attempts/", TutorQuizAttemptListView.as_view(), name="tutor-quiz-attempt-list"),
     path(
         "weakness-reports/<int:report_pk>/",
         WeaknessReportDetailView.as_view(),

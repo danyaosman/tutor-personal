@@ -13,7 +13,7 @@ import { currentUserQueryKey, useCurrentUser } from "@/hooks/use-current-user";
 import { useQueryClient } from "@tanstack/react-query";
 
 const nav = [
-  { to: "/tutor/courses", label: "Courses", icon: BookOpen },
+  { to: "/tutor/subjects", label: "Subjects", icon: BookOpen },
   { to: "/tutor/analytics", label: "Analytics", icon: BarChart3 },
   { to: "/tutor/syllabus", label: "Syllabus", icon: FileText },
   { to: "/tutor/digital-twin", label: "Digital Twin", icon: Brain },
@@ -35,7 +35,7 @@ export function SidebarNav() {
         </div>
         <div className="leading-tight">
           <div className="text-sm font-extrabold tracking-tight">AI Tutor</div>
-          <div className="text-[11px] text-muted-foreground">Course workspace</div>
+          <div className="text-[11px] text-muted-foreground">Subject workspace</div>
         </div>
       </div>
 

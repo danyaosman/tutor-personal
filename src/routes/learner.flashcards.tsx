@@ -1,8 +1,18 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { LearnerLayout } from "@/components/learner/LearnerLayout";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -13,8 +23,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import { getFlashcardSet, listEnrolledCourses, listFlashcardSets } from "@/lib/api";
-import { ArrowLeft, ArrowRight, Layers, Loader2, RotateCcw } from "lucide-react";
+import {
+  deleteFlashcardSet,
+  getFlashcardSet,
+  listEnrolledCourses,
+  listFlashcardSets,
+} from "@/lib/api";
+import { useEduLang } from "@/lib/edumindUi";
+import { ArrowLeft, ArrowRight, Layers, Loader2, Trash2 } from "lucide-react";
 
 export const Route = createFileRoute("/learner/flashcards")({
   head: () => ({ meta: [{ title: "Flashcards - AI Tutor" }] }),
@@ -22,10 +38,13 @@ export const Route = createFileRoute("/learner/flashcards")({
 });
 
 function LearnerFlashcards() {
+  const queryClient = useQueryClient();
+  const { lang } = useEduLang();
   const [activeSetId, setActiveSetId] = useState<number | null>(null);
   const [activeCardIndex, setActiveCardIndex] = useState(0);
   const [isFlipped, setIsFlipped] = useState(false);
   const [selectedCourseId, setSelectedCourseId] = useState("all");
+  const [setToDelete, setSetToDelete] = useState<{ id: number; title: string } | null>(null);
 
   const coursesQuery = useQuery({
     queryKey: ["learner-enrolled-courses"],
@@ -46,6 +65,18 @@ function LearnerFlashcards() {
     queryKey: ["learner-flashcard-set", activeSetId],
     queryFn: () => getFlashcardSet(activeSetId ?? 0),
     enabled: Boolean(activeSetId),
+  });
+  const deleteMutation = useMutation({
+    mutationFn: deleteFlashcardSet,
+    onSuccess: async (_result, setId) => {
+      setSetToDelete(null);
+      if (activeSetId === setId) setActiveSetId(null);
+      queryClient.removeQueries({ queryKey: ["learner-flashcard-set", setId] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["learner-flashcard-sets"] }),
+        queryClient.invalidateQueries({ queryKey: ["analytics", "learner"] }),
+      ]);
+    },
   });
 
   useEffect(() => {
@@ -146,21 +177,38 @@ function LearnerFlashcards() {
             </CardHeader>
             <CardContent className="space-y-2">
               {filteredSets.map((set) => (
-                <button
+                <div
                   key={set.id}
-                  type="button"
-                  onClick={() => setActiveSetId(set.id)}
                   className={[
-                    "w-full rounded-lg border p-3 text-left transition hover:bg-accent",
+                    "flex items-start gap-2 rounded-lg border p-3 transition hover:bg-accent",
                     activeSetId === set.id ? "border-primary bg-accent" : "bg-background",
                   ].join(" ")}
                 >
-                  <div className="text-sm font-semibold">{set.title}</div>
-                  <div className="mt-1 text-xs text-muted-foreground">{set.course_title}</div>
-                  <Badge variant="secondary" className="mt-2">
-                    {set.card_count} cards
-                  </Badge>
-                </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveSetId(set.id)}
+                    className="min-w-0 flex-1 text-left"
+                  >
+                    <div className="text-sm font-semibold">{set.title}</div>
+                    <div className="mt-1 text-xs text-muted-foreground">{set.course_title}</div>
+                    <Badge variant="secondary" className="mt-2">
+                      {set.card_count} cards
+                    </Badge>
+                  </button>
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="ghost"
+                    className="h-8 w-8 shrink-0 text-destructive hover:text-destructive"
+                    aria-label={lang === "ar" ? `حذف ${set.title}` : `Delete ${set.title}`}
+                    onClick={() => {
+                      deleteMutation.reset();
+                      setSetToDelete({ id: set.id, title: set.title });
+                    }}
+                  >
+                    <Trash2 className="h-4 w-4" />
+                  </Button>
+                </div>
               ))}
             </CardContent>
           </Card>
@@ -186,7 +234,9 @@ function LearnerFlashcards() {
                 <div className="space-y-5">
                   <div className="flex flex-wrap items-center justify-between gap-3 text-sm text-muted-foreground">
                     <span>
-                      Card {activeCardIndex + 1} of {cards.length}
+                      {lang === "ar"
+                        ? `البطاقة ${activeCardIndex + 1} من ${cards.length}`
+                        : `Card ${activeCardIndex + 1} of ${cards.length}`}
                     </span>
                     <span>{activeSet?.course_title}</span>
                   </div>
@@ -230,6 +280,54 @@ function LearnerFlashcards() {
           </Card>
         </div>
       )}
+
+      <AlertDialog
+        open={setToDelete !== null}
+        onOpenChange={(open) => {
+          if (!open && !deleteMutation.isPending) {
+            setSetToDelete(null);
+            deleteMutation.reset();
+          }
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete this flashcard set?</AlertDialogTitle>
+            <AlertDialogDescription>
+              {setToDelete
+                ? lang === "ar"
+                  ? `هل تريد حذف "${setToDelete.title}" وكل البطاقات الموجودة فيه؟`
+                  : `Delete "${setToDelete.title}" and all of its cards?`
+                : ""}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {deleteMutation.error && (
+            <Alert variant="destructive">
+              <AlertDescription>
+                We could not delete this flashcard set. Please try again.
+              </AlertDescription>
+            </Alert>
+          )}
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleteMutation.isPending}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={deleteMutation.isPending || setToDelete === null}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              onClick={async (event) => {
+                event.preventDefault();
+                if (!setToDelete) return;
+                try {
+                  await deleteMutation.mutateAsync(setToDelete.id);
+                } catch {
+                  // Keep the dialog open and display the friendly error.
+                }
+              }}
+            >
+              {deleteMutation.isPending ? "Deleting..." : "Delete Flashcards"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </LearnerLayout>
   );
 }
